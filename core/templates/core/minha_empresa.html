@@ -1,0 +1,147 @@
+{% extends 'base.html' %}
+
+{% block title %}Minha Empresa &amp; White-Label — {{ white_label.nome }}{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-6 max-w-5xl">
+    <div class="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+            <h1 class="text-2xl font-bold text-slate-900">
+                <i class="fas fa-sliders-h text-brand mr-2"></i> Minha Empresa &amp; Identidade Visual
+            </h1>
+            <p class="text-sm text-slate-500 mt-1">Personalize nome, logotipo e preferências de organização automática de XMLs</p>
+        </div>
+        <a href="{% url 'fiscal:configuracao' %}" class="btn btn-secondary">
+            <i class="fas fa-certificate mr-1.5"></i> Certificados &amp; CNPJs
+        </a>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- Formulário White-Label -->
+        <div class="lg:col-span-2">
+            <div class="card p-6">
+                <h2 class="text-base font-bold text-slate-900 mb-4">Personalização da Interface (White-Label)</h2>
+                <form method="post" enctype="multipart/form-data" class="space-y-4">
+                    {% csrf_token %}
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Razão Social / Nome do Cliente</label>
+                        <input type="text" name="nome" value="{{ org.nome }}" {% if not pode_editar %}disabled{% endif %}
+                               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Nome na Barra Superior</label>
+                            <input type="text" name="nome_exibicao" value="{{ org.nome_exibicao }}" placeholder="Monitor Fiscal"
+                                   {% if not pode_editar %}disabled{% endif %}
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Subtítulo</label>
+                            <input type="text" name="subtitulo_exibicao" value="{{ org.subtitulo_exibicao }}" placeholder="Gestão de DF-e · NFS-e · SEFAZ"
+                                   {% if not pode_editar %}disabled{% endif %}
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Cor Primária da Marca</label>
+                            <div class="flex items-center gap-3">
+                                <input type="color" name="cor_primaria" value="{{ org.cor_primaria|default:'#1d4ed8' }}"
+                                       {% if not pode_editar %}disabled{% endif %}
+                                       class="h-10 w-16 border border-slate-300 rounded cursor-pointer">
+                                <span class="text-xs font-mono text-slate-500">{{ org.cor_primaria|default:'#1d4ed8' }}</span>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Logotipo (PNG, JPG ou WebP até 512 KB)</label>
+                            <input type="file" name="logo" accept="image/png,image/jpeg,image/webp"
+                                   {% if not pode_editar %}disabled{% endif %}
+                                   class="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200">
+                            {% if org.logo_data_uri and pode_editar %}
+                            <label class="inline-flex items-center gap-1.5 mt-2 text-xs text-rose-600">
+                                <input type="checkbox" name="remover_logo" class="rounded border-slate-300">
+                                Remover logotipo atual
+                            </label>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-100">
+                        <label class="flex items-start gap-2.5 text-sm text-slate-700">
+                            <input type="checkbox" name="auto_exportar_xml" {% if org.auto_exportar_xml %}checked{% endif %}
+                                   {% if not pode_editar %}disabled{% endif %}
+                                   class="mt-1 rounded border-slate-300">
+                            <span>
+                                <strong>Organizar XMLs automaticamente em pastas</strong>
+                                <span class="block text-xs text-slate-500">Salva cópia estruturada por CNPJ / Ano / Mês / Tipo no armazenamento do sistema assim que baixados.</span>
+                            </span>
+                        </label>
+                    </div>
+
+                    {% if pode_editar %}
+                    <button type="submit" class="btn btn-primary">
+                        <i class="fas fa-save mr-2"></i> Salvar Personalização
+                    </button>
+                    {% endif %}
+                </form>
+            </div>
+        </div>
+
+        <!-- Card Licença e Usuários -->
+        <div class="space-y-6">
+            <div class="card p-6">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-base font-bold text-slate-900">Licença Ativa</h3>
+                    {% if licenca %}
+                    <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full border {{ licenca.badge_css }}">
+                        {{ licenca.label_efetivo }}
+                    </span>
+                    {% endif %}
+                </div>
+                {% if licenca %}
+                <div class="space-y-2.5 text-xs text-slate-600">
+                    <div class="flex justify-between">
+                        <span>Chave</span>
+                        <span class="font-mono font-semibold text-slate-900">{{ licenca.chave }}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span>Plano</span>
+                        <span class="font-semibold text-slate-900">{{ licenca.get_plano_display }}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span>Limite de CNPJs</span>
+                        <span class="font-semibold text-slate-900">{{ cnpjs_disponiveis|length }} / {{ licenca.max_cnpjs }}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span>Validade</span>
+                        <span class="font-semibold text-slate-900">
+                            {% if licenca.data_expiracao %}{{ licenca.data_expiracao|date:"d/m/Y" }}{% else %}Sem expiração{% endif %}
+                        </span>
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="card p-6">
+                <h3 class="text-base font-bold text-slate-900 mb-3">Usuários da Empresa</h3>
+                <div class="space-y-2">
+                    {% for m in membros %}
+                    <div class="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 last:border-0">
+                        <div>
+                            <p class="font-semibold text-slate-800">{{ m.usuario.username }}</p>
+                            <p class="text-slate-400">{{ m.get_papel_display }}</p>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full {% if m.ativo %}bg-emerald-100 text-emerald-700{% else %}bg-slate-100 text-slate-500{% endif %}">
+                            {% if m.ativo %}Ativo{% else %}Inativo{% endif %}
+                        </span>
+                    </div>
+                    {% empty %}
+                    <p class="text-xs text-slate-400">Nenhum usuário vinculado.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

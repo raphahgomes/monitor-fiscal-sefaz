@@ -1,112 +1,243 @@
 """
-Tarefas Celery do módulo Fiscal — Consulta periódica à SEFAZ.
+Tarefas de monitoramento periódico (Celery + Fallback Assíncrono em Thread).
 
-Estas tasks são agendadas via Celery Beat (ver CELERY_BEAT_SCHEDULE no settings.py).
-Podem também ser disparadas manualmente na interface.
+Respeita isolamento Multi-Tenant, vigência da licença, validade do certificado,
+cooldown cStat 656 (exclusivo SEFAZ DF-e) e trava de concorrência por CNPJ.
 """
 
 import logging
-from celery import shared_task
+import threading
+import uuid
+from datetime import date
+
+from django.conf import settings
+from django.core.cache import cache
+from django.db import close_old_connections
+from django.utils import timezone
 
 logger = logging.getLogger('fiscal')
 
+try:
+    from celery import shared_task
+except ImportError:
+    def shared_task(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+
+def _configs_elegiveis(
+    config_id=None,
+    verificar_agendamento: bool = True,
+    respeitar_cooldown_sefaz: bool = True,
+):
+    from .models import ConfiguracaoFiscal
+
+    qs = ConfiguracaoFiscal.objects.select_related('organizacao', 'organizacao__licenca').filter(
+        ativo=True,
+        organizacao__ativo=True,
+    )
+    if config_id is not None:
+        qs = qs.filter(pk=config_id)
+
+    elegiveis = []
+    agora = timezone.now()
+    for cfg in qs:
+        licenca = getattr(cfg.organizacao, 'licenca', None)
+        if not licenca or not licenca.esta_valida:
+            continue
+        if verificar_agendamento and not licenca.consulta_automatica_habilitada:
+            continue
+        if not cfg.tem_certificado or not cfg.senha_certificado or cfg.certificado_vencido:
+            continue
+        if respeitar_cooldown_sefaz and cfg.bloqueado_ate and cfg.bloqueado_ate > agora:
+            continue
+        elegiveis.append(cfg)
+    return elegiveis
+
 
 @shared_task(name='fiscal.buscar_documentos_fiscais')
-def buscar_documentos_fiscais():
-    """
-    Consulta a SEFAZ por novos documentos emitidos contra o CNPJ.
-    Executa em loop até não haver mais documentos (ultNSU >= maxNSU).
-    Respeita limite de 20 consultas por execução para evitar bloqueio.
-    """
-    from .models import ConfiguracaoFiscal
+def buscar_documentos_fiscais(config_id=None):
+    """Consulta a SEFAZ (DistribuicaoDFe) para todas as configurações elegíveis."""
     from .services import consultar_dfe, processar_retorno_dfe
 
-    config = ConfiguracaoFiscal.objects.filter(ativo=True).first()
-    if not config:
-        logger.warning('Nenhuma configuração fiscal ativa encontrada.')
-        return 'Sem configuração fiscal ativa'
-
-    if not config.senha_certificado:
-        logger.warning('Senha do certificado não configurada.')
-        return 'Senha do certificado não definida'
-
-    total_docs = 0
-    consultas = 0
-    max_consultas = 20
-
-    while consultas < max_consultas:
-        consultas += 1
-        logger.info(f'Consulta #{consultas} — NSU atual: {config.ult_nsu}')
-
-        xml_response, sucesso = consultar_dfe(config)
-        if not sucesso or not xml_response:
-            break
-
-        qtd = processar_retorno_dfe(xml_response, config)
-        total_docs += qtd
-
-        config.refresh_from_db()
-
-        if config.ult_nsu >= config.max_nsu:
-            logger.info('Todos os documentos disponíveis foram processados.')
-            break
-
-        if qtd == 0:
-            break
-
-    resultado = (
-        f'{total_docs} documentos processados em {consultas} consulta(s). '
-        f'NSU final: {config.ult_nsu}'
+    corr_id = uuid.uuid4().hex[:12]
+    configs = _configs_elegiveis(
+        config_id=config_id,
+        verificar_agendamento=(config_id is None),
+        respeitar_cooldown_sefaz=True,
     )
-    logger.info(resultado)
-    return resultado
+    if not configs:
+        return 'Nenhuma configuração elegível para consulta DF-e.'
+
+    total_geral = 0
+    for config in configs:
+        lock_key = f'lock_sefaz_dfe_{config.pk}'
+        if not cache.add(lock_key, corr_id, timeout=300):
+            logger.info(f'[{corr_id}] Consulta DF-e já em andamento para CNPJ {config.cnpj}.')
+            continue
+
+        try:
+            config.em_consulta = True
+            config.save(update_fields=['em_consulta'])
+
+            consultas = 0
+            while consultas < 20:
+                consultas += 1
+                xml_response, sucesso = consultar_dfe(config, correlation_id=corr_id)
+                if not sucesso or not xml_response:
+                    break
+
+                qtd = processar_retorno_dfe(xml_response, config, correlation_id=corr_id)
+                total_geral += qtd
+                config.refresh_from_db()
+
+                if config.bloqueado_ate and config.bloqueado_ate > timezone.now():
+                    break
+                if config.ult_nsu >= config.max_nsu:
+                    break
+                if qtd == 0:
+                    break
+        except Exception as exc:
+            logger.error(f'[{corr_id}] Falha isolada no CNPJ {config.cnpj}: {exc}', exc_info=True)
+        finally:
+            config.em_consulta = False
+            config.save(update_fields=['em_consulta'])
+            cache.delete(lock_key)
+
+    return f'{total_geral} documento(s) DF-e processado(s).'
 
 
 @shared_task(name='fiscal.manifestar_ciencia_automatica')
-def manifestar_ciencia_automatica():
-    """
-    Envia automaticamente 'Ciência da Operação' para documentos
-    que ainda estão 'Sem Manifestação', permitindo o download do XML completo.
-    """
-    from .models import ConfiguracaoFiscal, DocumentoFiscalEntrada
-    from .services import enviar_manifestacao, EVENTO_CIENCIA
+def manifestar_ciencia_automatica(config_id=None):
+    """Envia Ciência da Operação automática apenas para configurações que habilitaram a opção."""
+    from .models import DocumentoFiscalEntrada
+    from .services import EVENTO_CIENCIA, enviar_manifestacao
 
-    config = ConfiguracaoFiscal.objects.filter(ativo=True).first()
-    if not config:
-        return 'Sem configuração fiscal'
+    corr_id = uuid.uuid4().hex[:12]
+    configs = [c for c in _configs_elegiveis(config_id=config_id) if c.ciencia_automatica]
+    enviadas = 0
 
-    docs_pendentes = DocumentoFiscalEntrada.objects.filter(
-        status_manifestacao='sem_manifestacao',
-        situacao='autorizada',
-    ).order_by('criado_em')[:10]
+    for config in configs:
+        licenca = getattr(config.organizacao, 'licenca', None)
+        if not licenca or not licenca.manifestacao_habilitada:
+            continue
 
-    resultados = []
-    for doc in docs_pendentes:
-        sucesso, msg = enviar_manifestacao(config, doc, EVENTO_CIENCIA)
-        resultados.append(f'{doc.chave_acesso[:20]}: {"OK" if sucesso else "FALHA"} — {msg}')
+        docs_pendentes = DocumentoFiscalEntrada.objects.filter(
+            organizacao=config.organizacao,
+            configuracao=config,
+            tipo_documento='nfe',
+            status_manifestacao='sem_manifestacao',
+            situacao='autorizada',
+        ).order_by('criado_em')[:10]
 
-    return f'{len(resultados)} manifestações enviadas'
+        for doc in docs_pendentes:
+            sucesso, _msg = enviar_manifestacao(config, doc, EVENTO_CIENCIA, correlation_id=corr_id)
+            if sucesso:
+                enviadas += 1
+
+    return f'{enviadas} manifestação(ões) de ciência enviada(s).'
 
 
 @shared_task(name='fiscal.buscar_nfse')
-def buscar_nfse():
-    """
-    Consulta o portal NFS-e Nacional por notas recebidas.
-    Usa scraping autenticado via certificado — não há SOAP disponível.
-    """
-    from .models import ConfiguracaoFiscal
+def buscar_nfse(config_id=None, ano: int | None = None):
+    """Consulta o portal NFS-e Nacional (e API Sefin) ignorando cooldown SEFAZ DF-e."""
     from .services_nfse import consultar_e_processar_nfse
 
-    config = ConfiguracaoFiscal.objects.filter(ativo=True).first()
-    if not config:
-        logger.warning('Nenhuma configuração fiscal ativa para NFS-e.')
-        return 'Sem configuração fiscal ativa'
+    corr_id = uuid.uuid4().hex[:12]
+    configs = _configs_elegiveis(
+        config_id=config_id,
+        verificar_agendamento=(config_id is None and ano is None),
+        respeitar_cooldown_sefaz=False,
+    )
+    total = 0
 
-    if not config.senha_certificado:
-        logger.warning('Senha do certificado não configurada (NFS-e).')
-        return 'Senha do certificado não definida'
+    data_inicio = None
+    data_fim = None
+    if ano is not None:
+        ano_int = int(ano)
+        data_inicio = date(ano_int, 1, 1)
+        data_fim = min(date(ano_int, 12, 31), date.today())
 
-    total_docs = consultar_e_processar_nfse(config)
-    resultado = f'NFS-e: {total_docs} documentos novos'
-    logger.info(resultado)
-    return resultado
+    for config in configs:
+        lock_key = f'lock_nfse_{config.pk}'
+        if not cache.add(lock_key, corr_id, timeout=600):
+            continue
+        try:
+            total += consultar_e_processar_nfse(
+                config,
+                data_inicio=data_inicio,
+                data_fim=data_fim,
+                correlation_id=corr_id,
+            )
+        except Exception as exc:
+            logger.error(f'[{corr_id}] Erro NFS-e ({config.cnpj}): {exc}', exc_info=True)
+        finally:
+            cache.delete(lock_key)
+
+    return f'NFS-e: {total} documento(s) processado(s).'
+
+
+def _rodar_em_thread(config_ids: list[int], apenas_nfse_ano: int | None = None):
+    close_old_connections()
+    try:
+        for cid in config_ids:
+            if apenas_nfse_ano is not None:
+                buscar_nfse(config_id=cid, ano=apenas_nfse_ano)
+            else:
+                buscar_documentos_fiscais(config_id=cid)
+                buscar_nfse(config_id=cid)
+    finally:
+        close_old_connections()
+
+
+def disparar_consulta_background(organizacao, config_id=None) -> str:
+    """
+    Dispara consulta imediata via Celery (se CELERY_ENABLED=True e broker ativo)
+    ou em thread daemon isolada para funcionar sem Redis/Celery.
+    """
+    from .models import ConfiguracaoFiscal
+
+    qs = ConfiguracaoFiscal.objects.filter(organizacao=organizacao, ativo=True)
+    if config_id:
+        qs = qs.filter(pk=config_id)
+    ids = list(qs.values_list('id', flat=True))
+    if not ids:
+        return 'sem_config'
+
+    if getattr(settings, 'CELERY_ENABLED', False):
+        try:
+            for cid in ids:
+                buscar_documentos_fiscais.delay(config_id=cid)
+                buscar_nfse.delay(config_id=cid)
+            return 'celery'
+        except Exception as exc:
+            logger.warning(f'Celery indisponível ({exc}); executando em thread local.')
+
+    t = threading.Thread(target=_rodar_em_thread, args=(ids,), daemon=True)
+    t.start()
+    return 'thread'
+
+
+def disparar_busca_nfse_ano_background(organizacao, ano: int, config_id=None) -> str:
+    """Dispara varredura retroativa de NFS-e de todo o ano informado (ex.: 2026 inteiro)."""
+    from .models import ConfiguracaoFiscal
+
+    qs = ConfiguracaoFiscal.objects.filter(organizacao=organizacao, ativo=True)
+    if config_id:
+        qs = qs.filter(pk=config_id)
+    ids = list(qs.values_list('id', flat=True))
+    if not ids:
+        return 'sem_config'
+
+    if getattr(settings, 'CELERY_ENABLED', False):
+        try:
+            for cid in ids:
+                buscar_nfse.delay(config_id=cid, ano=int(ano))
+            return 'celery'
+        except Exception as exc:
+            logger.warning(f'Celery indisponível ({exc}); executando NFS-e anual em thread.')
+
+    t = threading.Thread(target=_rodar_em_thread, args=(ids, int(ano)), daemon=True)
+    t.start()
+    return 'thread'

@@ -1,281 +1,93 @@
-# Monitor Fiscal SEFAZ
+# Monitor Fiscal — Plataforma Comercial Multi-Tenant
 
-Sistema de monitoramento automatizado de documentos fiscais eletrônicos (DF-e) via integração direta com os webservices da SEFAZ e o portal NFS-e Nacional.
+Plataforma web SaaS para monitoramento automatizado de Documentos Fiscais Eletrônicos (DF-e) junto à **SEFAZ** e ao **Portal Nacional da NFS-e**, projetada com isolamento Multi-Tenant estrito, gestão comercial de licenças, upload web de certificado digital A1 (`.pfx`/`.p12`), suporte Multi-Empresa por usuário, Multi-CNPJ, White-Label e PWA.
 
-![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python)
-![Django](https://img.shields.io/badge/Django-5.x-green?logo=django)
-![Celery](https://img.shields.io/badge/Celery-5.3-green?logo=celery)
-![License](https://img.shields.io/badge/License-MIT-yellow)
+Consulte [SECURITY.md](SECURITY.md) para a arquitetura de conformidade (**ISO/IEC 27001**, **OEA** e **LGPD**) e controles anti-vazamento.
 
 ---
 
-## O que é
+## Separação de Papéis: Administrador vs. Empresas Clientes
 
-Uma aplicação Django completa que consulta automaticamente a **Secretaria da Fazenda (SEFAZ)** para capturar todos os documentos fiscais eletrônicos emitidos contra o CNPJ de uma empresa. Também consulta o **Portal Nacional da NFS-e** para notas fiscais de serviço.
+### 1. Administrador da Plataforma (`/gestao/`, canal privado Tailscale)
+- Acessa exclusivamente o **Painel Comercial de Licenças**, separado das telas fiscais dos clientes (`ENFORCE_SPLIT_ADMIN=True`).
+- Não visualiza documentos fiscais, logs da SEFAZ nem certificados enviados pelos clientes.
+- Gerencia:
+  - Emissão, renovação (`+30 dias` / `+1 ano`), suspensão e revogação de licenças (`MF-XXXX-XXXX-XXXX-XXXX`).
+  - Cotas de CNPJs e usuários por empresa contratante.
+  - Criação e vinculação de **usuários a múltiplas empresas** (troca de empresa na barra superior após login).
+  - Cadastro/atualização de e-mail dos usuários e disparo de link de redefinição de senha via SMTP.
+  - Exclusão limpa de empresa cliente com limpeza de usuários exclusivos e arquivos em disco.
 
-### Tipos de documentos suportados
-
-| Tipo | Descrição |
-|------|-----------|
-| **NF-e** | Nota Fiscal Eletrônica |
-| **CT-e** | Conhecimento de Transporte Eletrônico |
-| **MDF-e** | Manifesto Eletrônico de Documentos Fiscais |
-| **NFS-e** | Nota Fiscal de Serviço Eletrônica (Portal Nacional) |
-| **CC-e** | Carta de Correção Eletrônica |
-
----
-
-## Funcionalidades
-
-### Consulta Automática à SEFAZ
-- Integração via **SOAP/XML** com o webservice `NFeDistribuicaoDFe`
-- Autenticação **mTLS** com certificado digital A1 (`.pfx`)
-- Consulta incremental via **NSU** (Número Sequencial Único)
-- Descompressão automática de XML (GZip/Base64)
-- Parsing e classificação de NF-e, CT-e, MDF-e, CC-e e Resumos
-
-### Consulta de NFS-e Nacional
-- Autenticação no portal `nfse.gov.br` via certificado digital
-- Scraping das notas recebidas com download automático dos XMLs
-- Parser de XML no formato SPED
-
-### Manifestação do Destinatário
-- **Ciência da Operação** — reconhece o recebimento e libera o XML completo
-- **Confirmação da Operação** — confirma que a operação ocorreu
-- **Desconhecimento** — nega conhecimento da operação
-- **Operação Não Realizada** — declara que a operação não aconteceu
-- Assinatura digital XML (XMLDSig/RSA-SHA1) automática
-
-### CC-e (Carta de Correção)
-- Detecção automática de CC-e no fluxo de distribuição
-- Vinculação da CC-e ao documento original via `chave_referencia`
-- Herança do `papel_empresa` do documento corrigido
-
-### Interface Web
-- **Dashboard** com cards de resumo por status, tipo e papel da empresa
-- **Listagem** com filtros por mês/ano, status, tipo, papel e busca textual
-- **Detalhe** do documento com visualização do XML, dados do emitente e ações
-- **Importação manual** de XMLs via upload (drag & drop)
-- **Exportação** para Excel (.xlsx) e PDF (via WeasyPrint)
-- **Configuração** do certificado, CNPJ e ambiente (produção/homologação)
-
-### Segurança
-- Senha do certificado armazenada com **criptografia AES-256** (Fernet)
-- Certificado PFX processado em memória (arquivos temporários seguros)
-- CSRF protection em todos os formulários
-- Sem hardcode de credenciais — tudo via variáveis de ambiente
-
-### Automação (Celery)
-- `buscar_documentos_fiscais` — consulta periódica à SEFAZ (NFe/CTe/MDFe)
-- `manifestar_ciencia_automatica` — envia Ciência para documentos pendentes
-- `buscar_nfse` — consulta periódica ao portal NFS-e Nacional
-- Agendamento via Celery Beat (configurável)
+### 2. Empresas Clientes (Canal Público HTTPS)
+- Entram por **`/login/`** (aceita usuário ignorando maiúsculas/minúsculas ou e-mail) ou ativam a chave no primeiro acesso via **`/ativar-licenca/`** (e-mail obrigatório).
+- Podem redefinir senha com segurança via **`/esqueci-senha/`** (token temporário de 1 hora enviado por SMTP) e gerenciar e-mail/senha em **`/meu-perfil/`**.
+- No primeiro acesso sem certificado, são direcionadas automaticamente para **`/fiscal/configuracao/`** para subir seu arquivo A1 `.pfx`/`.p12`.
+- Ao excluir um CNPJ/certificado, todos os documentos fiscais, arquivos XML e logs vinculados a ele são removidos de forma atômica (`CASCADE` + limpeza de mídia).
 
 ---
 
-## Arquitetura
+## Principais Recursos Fiscais
 
-```
-monitor-fiscal-sefaz/
-├── config/                  # Configuração Django (settings, urls, wsgi)
-│   ├── settings.py
-│   ├── urls.py
-│   └── celery.py            # (adicionar se usar Celery)
-├── core/
-│   └── encryption.py        # Campo criptografado AES-256 (Fernet)
-├── fiscal/                  # App principal
-│   ├── models.py            # ConfiguracaoFiscal, DocumentoFiscalEntrada, LogConsultaSefaz
-│   ├── services.py          # Comunicação SOAP com SEFAZ (mTLS, XMLDSig)
-│   ├── services_nfse.py     # Scraping do portal NFS-e Nacional
-│   ├── tasks.py             # Tarefas Celery
-│   ├── views.py             # Dashboard, CRUD, Manifestação, Export
-│   ├── urls.py              # Rotas
-│   ├── admin.py             # Admin Django
-│   └── templates/fiscal/    # Templates Tailwind CSS
-├── templates/
-│   └── base.html            # Layout base (Tailwind CDN + Alpine.js)
-├── certs/                   # Certificados digitais (.pfx) — NÃO COMMITADO
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-└── .env.example
-```
+- **Certificados Digitais A1 & Multi-CNPJ**:
+  - Inspeção em memória com `cryptography.x509` (extração de CNPJ ICP-Brasil OID `2.16.76.1.3.3` ou `CommonName`, Razão Social, Emissor e validade; rejeita senhas incorretas e certificados vencidos).
+  - Criptografia em repouso **AES-256 (`MultiFernet`)** com rotação de chaves (`ENCRYPTION_KEY`).
+- **Schemas Fiscais Suportados**:
+  - NF-e (mod. 55), NFC-e (mod. 65), CT-e / CT-e OS (mod. 57/67 — incluindo Complementar `tpCTe=1` e Substituição `tpCTe=3`), MDF-e (mod. 58), Eventos de Cancelamento (`110111`/`110112`), CC-e (`110110`), NFS-e Nacional (SPED), ABRASF e Municipal.
+- **Segurança XML / Rede**:
+  - Parsing anti-XXE com `defusedxml`, sanitização XML 1.0, anti-SSRF na importação por URL e anti-ZipBomb na importação de pacotes `.zip`.
+- **Resiliência SEFAZ**:
+  - Retry com backoff exponencial + jitter, trava de concorrência por CNPJ via Redis e cooldown automático para *Consumo Indevido* (`cStat 656`).
+- **Exportações & White-Label**:
+  - Pacote Contábil `.zip` (`{CNPJ}/{Ano}-{Mes}/{Tipo}/` + planilha resumo `.xlsx`), Excel (`.xlsx`), CSV (`;` UTF-8 BOM) e PDF (`WeasyPrint`).
+  - White-Label em `/minha-empresa/` (logotipo validado por magic-bytes, cor primária e nome exibido) + PWA instalável.
 
 ---
 
-## Como Usar
+## Deploy Seguro no Docker (Arquitetura Split-Horizon)
 
-### Pré-requisitos
+O [docker-compose.yml](docker-compose.yml) executa os serviços totalmente isolados:
 
-- Python 3.10+
-- Certificado digital A1 (`.pfx`) da empresa
-- CNPJ da empresa habilitado na SEFAZ
-- (Opcional) Redis para Celery
+- **`mf-db` (PostgreSQL 16)** e **`mf-redis` (Redis 7 com senha)**: presos na rede `mf_internal` (`internal: true`), sem portas expostas no host e sem acesso à internet.
+- **`mf-web`, `mf-celery`, `mf-celery-beat`**: usuário não-root (`10001:10001`), sistema de arquivos raiz `read_only: true`, `cap_drop: ALL`, `no-new-privileges: true` e zero bind-mounts do disco do host para dados.
+- **`mf-gateway` (Nginx Split-Horizon — [deploy/nginx/gateway.conf](deploy/nginx/gateway.conf))**:
+  - **Canal Público (`127.0.0.1:8090` -> `:8080`)**: exposto via **`mf-funnel`** (Tailscale Funnel em userspace isolado com [deploy/tailscale/serve.json](deploy/tailscale/serve.json)) ou via **`mf-tunnel`** (Cloudflare Tunnel com `--profile tunnel`). Bloqueia `/gestao`, `/admin`, `/setup` e `/.` com HTTP `404` na borda e impede login de superuser.
+  - **Canal Privado de Gestão (`<TAILSCALE_IP>:8091` -> `:8081`)**: acessível somente na VPN privada do administrador.
 
-### Instalação Local
+### Como Iniciar em Outro Ambiente
 
 ```bash
-# 1. Clonar
-git clone https://github.com/raphahgomes/monitor-fiscal-sefaz.git
-cd monitor-fiscal-sefaz
-
-# 2. Ambiente virtual
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# venv\Scripts\activate   # Windows
-
-# 3. Instalar dependências
-pip install -r requirements.txt
-
-# 4. Configurar variáveis de ambiente
+# 1. Copie o modelo e preencha segredos exclusivos de produção (NUNCA versione o .env)
 cp .env.example .env
-# Editar .env com SECRET_KEY, ENCRYPTION_KEY, etc.
 
-# 5. Gerar chave de criptografia
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-# Copiar o resultado para ENCRYPTION_KEY no .env
-
-# 6. Migrations
-python manage.py makemigrations fiscal
-python manage.py migrate
-
-# 7. Criar superusuário
-python manage.py createsuperuser
-
-# 8. Rodar
-python manage.py runserver
+# 2. Suba a stack principal
+docker compose up -d --build
 ```
 
-Acesse `http://localhost:8000/fiscal/` para o dashboard.
+Use [gerenciar.ps1](gerenciar.ps1) no Windows para operar sem downtime (`status`, `logs`, `backup`, `update`, `restart`, `tunel-teste`).
 
-### Com Docker
+### SMTP (Redefinição de Senha por E-mail)
+Preencha apenas no arquivo `.env` local (nunca faça commit):
+```env
+EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=
+EMAIL_HOST_PASSWORD=
+DEFAULT_FROM_EMAIL=
+```
+
+---
+
+## Verificação Anti-Vazamento & Testes
+
+Antes de qualquer commit ou release:
 
 ```bash
-# 1. Configurar
-cp .env.example .env
-# Editar .env (DB_ENGINE=django.db.backends.postgresql, etc.)
+# Auditoria de segredos e informações sigilosas no repositório (também instalada em .git/hooks/pre-commit)
+python scripts/verificar_seguranca_repo.py
 
-# 2. Colocar certificado em certs/
-cp /caminho/do/certificado.pfx certs/
-
-# 3. Subir
-docker compose up -d
-
-# 4. Migrations + Admin
-docker compose exec web python manage.py migrate
-docker compose exec web python manage.py createsuperuser
+# Verificação Django e suíte automatizada
+python manage.py check
+python manage.py test core fiscal --verbosity=2
 ```
-
-### Configuração Inicial
-
-1. Acesse `/fiscal/configuracao/`
-2. Preencha o **CNPJ** da empresa (só números ou formatado)
-3. Informe o **caminho do certificado** (ex: `/app/certs/meu_certificado.pfx`)
-4. Digite a **senha do certificado** (será criptografada com AES-256)
-5. Selecione o **ambiente** (Homologação para testes, Produção para uso real)
-6. Marque **Ativo** e salve
-7. Clique em **Consultar SEFAZ** no dashboard para a primeira busca
-
----
-
-## Fluxo Técnico
-
-### Consulta DF-e (SEFAZ)
-
-```
-┌─────────┐     SOAP/mTLS      ┌──────────┐
-│  Celery  │ ──────────────────>│  SEFAZ   │
-│  Task    │     (NFeDistDFe)   │  AN/RS   │
-│          │ <──────────────────│          │
-└────┬─────┘   XML + NSU       └──────────┘
-     │
-     │  Descomprime GZip/Base64
-     │  Parseia XML (NFe/CTe/MDFe/CCe)
-     │  Classifica papel (dest/transp/emit)
-     │  Detecta situação (autorizada/cancelada)
-     │
-     ▼
-┌──────────────────┐
-│  PostgreSQL/     │
-│  SQLite          │
-│  (Documentos)    │
-└──────────────────┘
-```
-
-### Manifestação
-
-```
-┌──────────┐     POST form      ┌──────────┐
-│  Browser │ ──────────────────>│  Django   │
-│          │                    │  View     │
-└──────────┘                    └────┬─────┘
-                                     │
-     Gera XML de evento              │
-     Assina com XMLDSig (RSA-SHA1)   │
-     Envia SOAP ao webservice        │
-                                     ▼
-                               ┌──────────┐
-                               │  SEFAZ   │
-                               │  (Evento)│
-                               └──────────┘
-```
-
----
-
-## Detalhes Técnicos
-
-### Comunicação com SEFAZ
-
-A comunicação utiliza o webservice `NFeDistribuicaoDFe` do Ambiente Nacional (AN), hospedado na SEFAZ-RS:
-- **Produção**: `https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx`
-- **Homologação**: `https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx`
-
-A autenticação é feita via **mTLS** (mutual TLS) com o certificado digital A1 da empresa. O certificado PFX é convertido para PEM em memória usando a biblioteca `cryptography`.
-
-### Assinatura Digital (XMLDSig)
-
-A manifestação do destinatário requer assinatura digital do XML do evento. O sistema implementa:
-1. Canonicalização C14N do XML
-2. Digest SHA-1 da referência
-3. Assinatura RSA-SHA1 com a chave privada do certificado
-4. Inserção do elemento `<Signature>` no envelope
-
-### Criptografia da Senha
-
-A senha do certificado é armazenada no banco de dados usando criptografia simétrica **AES-256 via Fernet** (biblioteca `cryptography`). A chave é definida na variável de ambiente `ENCRYPTION_KEY`.
-
-### NFS-e Nacional
-
-O portal NFS-e Nacional (`nfse.gov.br`) não disponibiliza webservice público para consulta de notas recebidas. A solução utiliza:
-1. Autenticação via certificado digital no endpoint `/EmissorNacional/Certificado`
-2. Listagem de notas recebidas via scraping da página `/Notas/Recebidas`
-3. Download individual do XML de cada nota via `/Notas/Download/NFSe/{chave}`
-4. Parsing do XML no formato SPED (SPEDFazenda/NFS-e)
-
----
-
-## Stack Tecnológica
-
-| Camada | Tecnologia |
-|--------|-----------|
-| Backend | Django 5.x (Python 3.12) |
-| Banco de Dados | PostgreSQL 16 / SQLite |
-| Task Queue | Celery 5.3 + Redis |
-| Frontend | Tailwind CSS + Alpine.js |
-| Comunicação SEFAZ | requests + mTLS + SOAP/XML |
-| Assinatura Digital | cryptography (RSA + SHA1) |
-| Criptografia | Fernet (AES-256-CBC) |
-| Exportação | openpyxl (Excel) + WeasyPrint (PDF) |
-| Deploy | Docker + Gunicorn |
-
----
-
-## Licença
-
-MIT License — veja [LICENSE](LICENSE) para detalhes.
-
----
-
-## Autor
-
-Desenvolvido por **Raphael Gomes** — [GitHub](https://github.com/raphahgomes)

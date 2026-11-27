@@ -1,0 +1,71 @@
+<div class="inline-flex items-center justify-end gap-1 whitespace-nowrap" onclick="event.stopPropagation();">
+    {% if doc.tipo_documento == 'nfe' or doc.tipo_documento == 'resumo' %}
+        {% if doc.situacao != 'cancelada' and doc.papel_empresa == 'destinatario' %}
+            {% if not licenca_atual or licenca_atual.manifestacao_habilitada %}
+                {% if doc.status_manifestacao == 'sem_manifestacao' %}
+                <form method="post" action="{% url 'fiscal:manifestacao' doc.pk %}" class="inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="tipo_evento" value="ciencia">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" title="Manifestar Ciência da Operação"
+                            class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs transition">
+                        <i class="fas fa-eye"></i>
+                    </button>
+                </form>
+                {% endif %}
+
+                {% if doc.status_manifestacao == 'sem_manifestacao' or doc.status_manifestacao == 'ciencia' %}
+                <form method="post" action="{% url 'fiscal:manifestacao' doc.pk %}" class="inline"
+                      onsubmit="return confirm('Confirmar a operação desta nota fiscal junto à SEFAZ?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="tipo_evento" value="confirmada">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" title="Confirmar Operação"
+                            class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs transition">
+                        <i class="fas fa-check"></i>
+                    </button>
+                </form>
+                <button type="button"
+                        @click.stop="openRecusa({{ doc.pk|stringformat:'d' }}, '{{ doc.numero_nf_exibicao|default:doc.chave_acesso|escapejs }}')"
+                        title="Desconhecer ou Recusar Operação"
+                        class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 text-xs transition">
+                    <i class="fas fa-ban"></i>
+                </button>
+                {% endif %}
+                <span class="w-px h-4 bg-slate-200 mx-0.5"></span>
+            {% endif %}
+        {% endif %}
+    {% endif %}
+
+    {% if doc.tem_xml or doc.xml_completo or doc.status_manifestacao != 'sem_manifestacao' %}
+    <a href="{% url 'fiscal:download_xml' doc.pk %}" title="Baixar XML"
+       class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs transition">
+        <i class="fas fa-file-code"></i>
+    </a>
+    {% else %}
+    <span title="XML completo disponível após Ciência"
+          class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-300 text-xs cursor-not-allowed">
+        <i class="fas fa-file-code"></i>
+    </span>
+    {% endif %}
+
+    <a href="{% url 'fiscal:download_pdf' doc.pk %}?next={{ request.get_full_path|urlencode }}"
+       title="{% if doc.tipo_documento == 'nfse' %}Tentar Baixar PDF Oficial (DANFSe){% else %}Verificar PDF Oficial{% endif %}"
+       class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs transition">
+        <i class="fas fa-file-pdf"></i>
+    </a>
+
+    {% if show_modal_btn %}
+    <button type="button"
+            @click.stop="openModal({{ doc.pk|stringformat:'d' }})"
+            title="Visualizar Resumo Rápido"
+            class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-200 text-xs transition">
+        <i class="fas fa-search-plus"></i>
+    </button>
+    {% endif %}
+
+    <a href="{% url 'fiscal:documento_detail' doc.pk %}" title="Abrir Detalhes Completos"
+       class="w-7 h-7 inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:text-brand hover:border-brand text-xs transition">
+        <i class="fas fa-external-link-alt"></i>
+    </a>
+</div>

@@ -1,0 +1,58 @@
+<div class="border-b border-slate-200 mb-6">
+    <nav class="flex space-x-2 sm:space-x-4 overflow-x-auto pb-px" aria-label="Navegação Fiscal">
+        <a href="{% url 'fiscal:dashboard' %}"
+           class="whitespace-nowrap py-3 px-3 sm:px-4 border-b-2 font-medium text-sm transition-all flex items-center gap-2
+                  {% if request.resolver_match.url_name == 'dashboard' %}
+                  border-brand text-brand font-semibold
+                  {% else %}
+                  border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300
+                  {% endif %}">
+            <i class="fas fa-chart-line text-sm"></i>
+            <span>Dashboard</span>
+        </a>
+
+        <a href="{% url 'fiscal:documento_list' %}"
+           class="whitespace-nowrap py-3 px-3 sm:px-4 border-b-2 font-medium text-sm transition-all flex items-center gap-2
+                  {% if 'documentos' in request.path %}
+                  border-brand text-brand font-semibold
+                  {% else %}
+                  border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300
+                  {% endif %}">
+            <i class="fas fa-file-invoice text-sm"></i>
+            <span>Documentos Fiscais</span>
+        </a>
+
+        <a href="{% url 'fiscal:importar_xml' %}"
+           class="whitespace-nowrap py-3 px-3 sm:px-4 border-b-2 font-medium text-sm transition-all flex items-center gap-2
+                  {% if 'importar' in request.path %}
+                  border-brand text-brand font-semibold
+                  {% else %}
+                  border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300
+                  {% endif %}">
+            <i class="fas fa-upload text-sm"></i>
+            <span>Importar XML / ZIP</span>
+        </a>
+
+        <a href="{% url 'fiscal:configuracao' %}"
+           class="whitespace-nowrap py-3 px-3 sm:px-4 border-b-2 font-medium text-sm transition-all flex items-center gap-2
+                  {% if 'configuracao' in request.path %}
+                  border-brand text-brand font-semibold
+                  {% else %}
+                  border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300
+                  {% endif %}">
+            <i class="fas fa-certificate text-sm"></i>
+            <span>Certificados &amp; CNPJs</span>
+        </a>
+
+        <a href="{% url 'core:minha_empresa' %}"
+           class="whitespace-nowrap py-3 px-3 sm:px-4 border-b-2 font-medium text-sm transition-all flex items-center gap-2
+                  {% if 'minha-empresa' in request.path %}
+                  border-brand text-brand font-semibold
+                  {% else %}
+                  border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300
+                  {% endif %}">
+            <i class="fas fa-sliders-h text-sm"></i>
+            <span>Empresa &amp; Marca</span>
+        </a>
+    </nav>
+</div>

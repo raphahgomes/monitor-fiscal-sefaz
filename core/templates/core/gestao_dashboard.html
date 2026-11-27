@@ -1,0 +1,165 @@
+{% extends 'base.html' %}
+
+{% block title %}Painel de Licenças — Administrador{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-6">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+        <div>
+            <h1 class="text-2xl font-bold text-slate-900">
+                <i class="fas fa-key text-brand mr-2"></i> Painel Comercial de Licenças
+            </h1>
+            <p class="text-sm text-slate-500 mt-1">Gerencie empresas clientes, chaves de licença, cotas e status de acesso sem visualizar dados fiscais privados</p>
+        </div>
+        <a href="{% url 'core:gestao_cliente_create' %}" class="btn btn-primary">
+            <i class="fas fa-plus mr-2"></i> Novo Cliente / Licença
+        </a>
+    </div>
+
+    <!-- Onde os clientes logam -->
+    <div class="card p-4 mb-6 bg-slate-900 text-white border-slate-800">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div class="space-y-1">
+                <p class="text-xs font-bold uppercase tracking-wider text-sky-300">
+                    <i class="fas fa-globe mr-1"></i> Onde seus clientes fazem login (Canal Público)
+                </p>
+                <p class="text-sm font-mono break-all">{{ url_clientes }}</p>
+                <p class="text-[11px] text-slate-300">
+                    Teste local nesta máquina: <span class="font-mono text-white">{{ url_clientes_local }}</span> · Ao logar sem certificado, o cliente é levado direto para cadastrar o <strong>.pfx / .p12</strong> dele.
+                </p>
+            </div>
+            <div class="text-xs text-slate-300 bg-slate-800/80 border border-slate-700 rounded-lg px-3 py-2 max-w-md">
+                <strong class="text-white block mb-0.5">Privacidade &amp; Isolamento:</strong>
+                Você gerencia apenas licenças e usuários de acesso aqui em <span class="font-mono">:8091/gestao/</span>. Os clientes nunca enxergam este painel.
+            </div>
+        </div>
+    </div>
+
+    <!-- KPIs Comerciais -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <div class="card p-4">
+            <p class="text-xs text-slate-500">Empresas Clientes</p>
+            <p class="text-2xl font-bold text-slate-900">{{ metrics.total_clientes }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-xs text-slate-500">Licenças Ativas</p>
+            <p class="text-2xl font-bold text-emerald-600">{{ metrics.licencas_ativas }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-xs text-slate-500">Vencendo (15d)</p>
+            <p class="text-2xl font-bold text-amber-600">{{ metrics.vencendo_breve }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-xs text-slate-500">Suspensas / Expiradas</p>
+            <p class="text-2xl font-bold text-rose-600">{{ metrics.bloqueadas }}</p>
+        </div>
+    </div>
+
+    <!-- Filtros -->
+    <div class="card p-4 mb-6">
+        <form method="get" class="flex flex-col sm:flex-row gap-3 items-end">
+            <div class="flex-1 w-full">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Buscar empresa cliente</label>
+                <input type="text" name="q" value="{{ filtro_busca }}" placeholder="Nome, CNPJ, e-mail ou chave MF-..."
+                       class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Status da Licença</label>
+                <select name="status" class="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                    <option value="todos" {% if filtro_status == 'todos' %}selected{% endif %}>Todos</option>
+                    <option value="ativa" {% if filtro_status == 'ativa' %}selected{% endif %}>Ativa</option>
+                    <option value="trial" {% if filtro_status == 'trial' %}selected{% endif %}>Avaliação</option>
+                    <option value="suspensa" {% if filtro_status == 'suspensa' %}selected{% endif %}>Suspensa</option>
+                    <option value="revogada" {% if filtro_status == 'revogada' %}selected{% endif %}>Revogada</option>
+                    <option value="expirada" {% if filtro_status == 'expirada' %}selected{% endif %}>Expirada</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-primary">
+                <i class="fas fa-search mr-1"></i> Filtrar
+            </button>
+        </form>
+    </div>
+
+    <!-- Tabela de Licenças -->
+    <div class="card overflow-hidden">
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                    <tr>
+                        <th class="px-4 py-3 text-left">Empresa Cliente</th>
+                        <th class="px-4 py-3 text-left">Chave / Plano</th>
+                        <th class="px-4 py-3 text-center">Status</th>
+                        <th class="px-4 py-3 text-center">Cotas (CNPJs / Usuários)</th>
+                        <th class="px-4 py-3 text-center">Validade</th>
+                        <th class="px-4 py-3 text-right">Ações Rápidas</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200 bg-white">
+                    {% for o in organizacoes %}
+                    <tr class="hover:bg-slate-50">
+                        <td class="px-4 py-3">
+                            <a href="{% url 'core:gestao_cliente_detail' o.pk %}" class="font-semibold text-slate-900 hover:text-brand">
+                                {{ o.nome }}
+                            </a>
+                            <p class="text-xs text-slate-500 font-mono">{{ o.documento|default:"—" }} {% if o.email_contato %}· {{ o.email_contato }}{% endif %}</p>
+                        </td>
+                        <td class="px-4 py-3">
+                            {% if o.licenca %}
+                            <p class="font-mono text-xs font-semibold text-slate-800">{{ o.licenca.chave }}</p>
+                            <p class="text-xs text-slate-500">{{ o.licenca.get_plano_display }}</p>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td class="px-4 py-3 text-center">
+                            {% if o.licenca %}
+                            <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full border {{ o.licenca.badge_css }}">
+                                {{ o.licenca.label_efetivo }}
+                            </span>
+                            {% endif %}
+                        </td>
+                        <td class="px-4 py-3 text-center font-mono text-xs text-slate-700">
+                            {{ o.total_cnpjs }}/{{ o.licenca.max_cnpjs|default:"1" }} CNPJs · {{ o.total_usuarios }}/{{ o.licenca.max_usuarios|default:"5" }} usr
+                        </td>
+                        <td class="px-4 py-3 text-center text-xs text-slate-600">
+                            {% if o.licenca and o.licenca.data_expiracao %}
+                                {{ o.licenca.data_expiracao|date:"d/m/Y" }}
+                            {% else %}
+                                Vitalícia
+                            {% endif %}
+                        </td>
+                        <td class="px-4 py-3 text-right whitespace-nowrap">
+                            <div class="inline-flex items-center gap-1.5">
+                                <form method="post" action="{% url 'core:gestao_licenca_action' o.pk %}" class="inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="next" value="{% url 'core:gestao_dashboard' %}">
+                                    {% if o.licenca and o.licenca.esta_valida %}
+                                    <button type="submit" name="acao" value="suspender" title="Suspender acesso"
+                                            class="px-2.5 py-1 text-xs rounded border border-amber-300 text-amber-700 hover:bg-amber-50">
+                                        Suspender
+                                    </button>
+                                    {% else %}
+                                    <button type="submit" name="acao" value="ativar" title="Ativar licença"
+                                            class="px-2.5 py-1 text-xs rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50">
+                                        Autorizar
+                                    </button>
+                                    {% endif %}
+                                </form>
+                                <a href="{% url 'core:gestao_cliente_detail' o.pk %}"
+                                   class="px-2.5 py-1 text-xs rounded bg-slate-900 text-white hover:bg-slate-800">
+                                    Gerenciar
+                                </a>
+                            </div>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr>
+                        <td colspan="6" class="px-6 py-10 text-center text-slate-500">
+                            Nenhuma licença emitida ainda. Clique em <strong>Novo Cliente / Licença</strong> para cadastrar sua primeira empresa cliente.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

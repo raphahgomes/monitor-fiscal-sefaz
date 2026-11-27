@@ -1,75 +1,79 @@
 """
-Módulo de Criptografia para Dados Sensíveis
+Módulo de Criptografia para Dados Sensíveis — AES-256 (Fernet / MultiFernet).
 
-Implementa criptografia AES-256 (via Fernet) para campos sensíveis como
-senhas de certificados digitais.
-
-Conformidade:
-- LGPD (Lei 13.709/2018) — Art. 46 (medidas de segurança)
-- ISO 27001:2022 — Controle 8.24 (uso de criptografia)
-
-Uso:
-    from core.encryption import EncryptedCharField
-
-    class Config(models.Model):
-        senha = EncryptedCharField(max_length=200, verbose_name="Senha")
-
-Configuração:
-    Defina ENCRYPTION_KEY no settings.py ou variável de ambiente.
-    Para gerar: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+Implementa criptografia em repouso para senhas e binários de certificados
+digitais A1 (.pfx/.p12), com suporte a rotação de chaves sem downtime.
 """
 
 import base64
 import logging
-from typing import Optional
+import os
+import sys
 
 from django.conf import settings
 from django.db import models
 
 logger = logging.getLogger(__name__)
 
-_fernet = None
+_fernet_cache: tuple[str, object] | None = None
+
+
+def _is_dev_or_test() -> bool:
+    return bool(
+        getattr(settings, 'DEBUG', False)
+        or getattr(settings, 'TESTING', False)
+        or 'test' in sys.argv
+    )
 
 
 def get_fernet():
-    """Retorna instância Fernet configurada com a chave do settings."""
-    global _fernet
-
-    if _fernet is not None:
-        return _fernet
+    """
+    Retorna instância Fernet (ou MultiFernet para rotação de chaves sem downtime).
+    Suporta múltiplas chaves separadas por vírgula em ENCRYPTION_KEY:
+    a primeira chave criptografa novos dados e todas descriptografam dados existentes.
+    """
+    global _fernet_cache
 
     try:
-        from cryptography.fernet import Fernet
+        from cryptography.fernet import Fernet, MultiFernet
     except ImportError:
-        logger.warning(
-            "Cryptography não instalado. Campos criptografados funcionarão em modo texto."
-        )
+        if not _is_dev_or_test():
+            raise RuntimeError("Pacote 'cryptography' ausente em produção.")
+        logger.warning("Cryptography não instalado. Dados funcionarão sem cifra.")
         return None
 
-    key = getattr(settings, 'ENCRYPTION_KEY', None)
+    key = getattr(settings, 'ENCRYPTION_KEY', None) or os.environ.get('ENCRYPTION_KEY')
 
     if not key:
-        import os
-        key = os.environ.get('ENCRYPTION_KEY')
+        if not _is_dev_or_test():
+            raise RuntimeError("ENCRYPTION_KEY não configurada em produção.")
+        secret = getattr(settings, 'SECRET_KEY', 'dev-fallback-secret-key-32-chars!!')
+        key = base64.urlsafe_b64encode(secret.encode('utf-8')[:32].ljust(32, b'0')).decode('ascii')
 
-    if not key:
-        logger.warning(
-            "ENCRYPTION_KEY não configurada. Usando chave derivada do SECRET_KEY. "
-            "Para produção, defina ENCRYPTION_KEY explicitamente."
-        )
-        secret = settings.SECRET_KEY
-        key = base64.urlsafe_b64encode(secret[:32].ljust(32, '0').encode())
+    key_str = key.decode('utf-8', errors='ignore') if isinstance(key, bytes) else str(key)
 
-    if isinstance(key, str):
-        key = key.encode()
+    if _fernet_cache is not None and _fernet_cache[0] == key_str:
+        return _fernet_cache[1]
+
+    raw_keys = [k.strip() for k in key_str.split(',') if k.strip()]
+    if not raw_keys:
+        if not _is_dev_or_test():
+            raise RuntimeError("ENCRYPTION_KEY vazia em produção.")
+        return None
 
     try:
-        _fernet = Fernet(key)
+        if len(raw_keys) > 1:
+            instance = MultiFernet([Fernet(k.encode('utf-8')) for k in raw_keys])
+        else:
+            instance = Fernet(raw_keys[0].encode('utf-8'))
     except Exception as e:
         logger.error(f"Erro ao inicializar Fernet: {e}")
+        if not _is_dev_or_test():
+            raise RuntimeError(f"ENCRYPTION_KEY inválida em produção: {e}") from e
         return None
 
-    return _fernet
+    _fernet_cache = (key_str, instance)
+    return instance
 
 
 def encrypt_value(value: str) -> str:
@@ -79,18 +83,21 @@ def encrypt_value(value: str) -> str:
 
     fernet = get_fernet()
     if not fernet:
+        if not _is_dev_or_test():
+            raise RuntimeError("Fernet indisponível: recusa gravar dado sensível em texto plano.")
         return value
 
     try:
-        encrypted = fernet.encrypt(value.encode())
-        return encrypted.decode()
+        return fernet.encrypt(value.encode('utf-8')).decode('ascii')
     except Exception as e:
-        logger.error(f"Erro ao criptografar: {e}")
+        logger.error(f"Erro ao criptografar valor: {e}")
+        if not _is_dev_or_test():
+            raise RuntimeError(f"Falha ao criptografar dado sensível: {e}") from e
         return value
 
 
 def decrypt_value(value: str) -> str:
-    """Descriptografa um valor AES-256."""
+    """Descriptografa um valor string AES-256 (tolerante a valores legados em texto plano)."""
     if not value:
         return value
 
@@ -99,28 +106,55 @@ def decrypt_value(value: str) -> str:
         return value
 
     try:
-        decrypted = fernet.decrypt(value.encode())
-        return decrypted.decode()
+        return fernet.decrypt(value.encode('utf-8')).decode('utf-8')
     except Exception as e:
-        logger.debug(f"Valor não criptografado ou erro: {e}")
+        logger.debug(f"Valor não criptografado ou chave incompatível: {e}")
         return value
 
 
+def encrypt_bytes(data: bytes) -> str:
+    """Criptografa conteúdo binário (ex: arquivo .pfx) para armazenamento seguro em texto."""
+    if not data:
+        return ''
+
+    fernet = get_fernet()
+    if not fernet:
+        if not _is_dev_or_test():
+            raise RuntimeError("Fernet indisponível para cifrar binário.")
+        return 'b64:' + base64.b64encode(data).decode('ascii')
+
+    return fernet.encrypt(data).decode('ascii')
+
+
+def decrypt_bytes(token: str) -> bytes:
+    """Descriptografa conteúdo binário armazenado por encrypt_bytes."""
+    if not token:
+        return b''
+
+    if token.startswith('b64:'):
+        return base64.b64decode(token[4:].encode('ascii'))
+
+    fernet = get_fernet()
+    if not fernet:
+        raise RuntimeError("Fernet indisponível para decifrar binário.")
+
+    return fernet.decrypt(token.encode('ascii'))
+
+
+def generate_encryption_key() -> str:
+    """Gera uma nova chave Fernet válida."""
+    from cryptography.fernet import Fernet
+    return Fernet.generate_key().decode('ascii')
+
+
 class EncryptedCharField(models.CharField):
-    """
-    Campo CharField criptografado com AES-256 (Fernet).
-
-    Armazena dados criptografados no banco e descriptografa ao ler.
-    Compatível com migrações — valores não criptografados são lidos normalmente.
-
-    Atenção: Campos criptografados NÃO podem ser usados em filtros/queries diretas.
-    """
+    """Campo CharField criptografado com AES-256 (Fernet / MultiFernet)."""
 
     description = "Campo de texto criptografado (AES-256)"
 
     def __init__(self, *args, **kwargs):
         original_max = kwargs.get('max_length', 255)
-        kwargs['max_length'] = max(500, original_max * 2 + 100)
+        kwargs['max_length'] = max(500, original_max * 2 + 120)
         super().__init__(*args, **kwargs)
         self._original_max_length = original_max
 
@@ -142,6 +176,29 @@ class EncryptedCharField(models.CharField):
             raise ValueError(
                 f"Valor excede tamanho máximo de {self._original_max_length} caracteres"
             )
+        return encrypt_value(str(value))
+
+    def to_python(self, value):
+        if value is None:
+            return value
+        if isinstance(value, str):
+            return decrypt_value(value)
+        return value
+
+
+class EncryptedTextField(models.TextField):
+    """Campo TextField criptografado com AES-256."""
+
+    description = "Campo de texto longo criptografado (AES-256)"
+
+    def from_db_value(self, value, expression, connection):
+        if value is None:
+            return value
+        return decrypt_value(value)
+
+    def get_prep_value(self, value):
+        if value is None:
+            return value
         return encrypt_value(str(value))
 
     def to_python(self, value):

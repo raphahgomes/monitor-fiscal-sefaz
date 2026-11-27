@@ -1,120 +1,215 @@
 {% extends 'base.html' %}
 
-{% block title %}Configuração Fiscal{% endblock %}
+{% block title %}Certificados Digitais &amp; CNPJs — {{ white_label.nome }}{% endblock %}
 
 {% block content %}
 <div class="container mx-auto px-4 py-6">
-    <div class="mb-6">
-        <h1 class="text-2xl font-bold text-gray-900">
-            <i class="fas fa-cog text-primary-purple mr-2"></i> Configuração Fiscal
-        </h1>
-        <p class="text-gray-600 mt-1">Certificado digital, CNPJ e parâmetros de consulta à SEFAZ</p>
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+        <div>
+            <h1 class="text-2xl font-bold text-slate-900">
+                <i class="fas fa-certificate text-brand mr-2"></i> Certificados Digitais &amp; CNPJs
+            </h1>
+            <p class="text-slate-500 text-sm mt-1">
+                Envie o certificado digital A1 (.pfx / .p12) para habilitar a consulta automática na SEFAZ e Portal NFS-e
+            </p>
+        </div>
+        <div class="px-3.5 py-2 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700">
+            Cota da Licença: <span class="text-brand">{{ cota_usada }} / {{ cota_maxima }}</span> CNPJ(s)
+        </div>
     </div>
 
+    {% include 'fiscal/components/_nav_tabs.html' %}
+
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Formulário -->
-        <div class="lg:col-span-2">
+        <!-- Formulário Upload PFX / Cadastro CNPJ -->l
+        <div class="lg:col-span-2 space-y-6">
             <div class="card p-6">
-                <form method="post">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-base font-bold text-slate-900">
+                        {% if config %}Editar CNPJ: {{ config.cnpj_formatado }}{% else %}Adicionar Novo CNPJ / Certificado A1{% endif %}
+                    </h2>
+                    {% if config %}
+                    <a href="{% url 'fiscal:configuracao' %}" class="text-xs text-brand hover:underline">+ Cadastrar outro CNPJ</a>
+                    {% endif %}
+                </div>
+
+                <form method="post" enctype="multipart/form-data" class="space-y-4">
                     {% csrf_token %}
-                    <div class="space-y-5">
+                    <input type="hidden" name="acao" value="salvar">
+                    {% if config %}<input type="hidden" name="config_id" value="{{ config.pk }}">{% endif %}
+
+                    <div class="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                        <div class="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase">
+                            <i class="fas fa-shield-alt text-brand"></i> Certificado Digital A1 (.pfx ou .p12)
+                        </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">CNPJ da Empresa</label>
-                                <input type="text" name="cnpj" value="{{ config.cnpj|default:'' }}"
-                                       placeholder="00.000.000/0000-00"
-                                       class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono">
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Arquivo do Certificado (.pfx / .p12)</label>
+                                <input type="file" name="arquivo_pfx" accept=".pfx,.p12"
+                                       class="w-full text-xs text-slate-600 bg-white border border-slate-300 rounded-lg p-2 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:bg-slate-100 file:text-slate-700">
+                                {% if config and config.certificado_nome_arquivo %}
+                                <p class="text-[11px] text-emerald-700 mt-1">
+                                    <i class="fas fa-check-circle mr-1"></i> Atual: {{ config.certificado_nome_arquivo }}
+                                    {% if config.certificado_valido_ate %}(Válido até {{ config.certificado_valido_ate|date:"d/m/Y" }}){% endif %}
+                                </p>
+                                {% endif %}
                             </div>
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">UF (Código IBGE)</label>
-                                <input type="text" name="uf_codigo" value="{{ config.uf_codigo|default:'35' }}"
-                                       placeholder="35"
-                                       class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm">
-                                <p class="text-xs text-gray-400 mt-1">Ex: 35 = SP, 33 = RJ, 31 = MG</p>
+                                <label class="block text-xs font-medium text-slate-700 mb-1">Senha do Certificado</label>
+                                <input type="password" name="senha_certificado"
+                                       placeholder="{% if config and config.senha_certificado %}•••••••• (deixe vazio para manter){% else %}Informe a senha do PFX{% endif %}"
+                                       class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+                                <p class="text-[11px] text-slate-400 mt-1">Armazenado com criptografia AES-256 no servidor.</p>
                             </div>
                         </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">Caminho do Certificado (.pfx)</label>
-                            <input type="text" name="caminho_certificado" value="{{ config.caminho_certificado|default:'' }}"
-                                   placeholder="/caminho/para/certificado.pfx"
-                                   class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono">
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">CNPJ (preenchido automaticamente pelo PFX se vazio)</label>
+                            <input type="text" name="cnpj" value="{{ config.cnpj|default:'' }}" placeholder="00.000.000/0000-00"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">Senha do Certificado</label>
-                            <input type="password" name="senha_certificado"
-                                   placeholder="{% if config and config.senha_certificado %}••••••••{% else %}Informe a senha{% endif %}"
-                                   class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm">
-                            <p class="text-xs text-gray-400 mt-1">Armazenada com criptografia AES-256. Deixe em branco para manter.</p>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Razão Social</label>
+                            <input type="text" name="razao_social" value="{{ config.razao_social|default:'' }}" placeholder="Extraída do certificado ou informada"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">Ambiente</label>
-                            <select name="ambiente" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm">
-                                <option value="1" {% if config and config.ambiente == 1 %}selected{% endif %}>Produção</option>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">UF (Código IBGE)</label>
+                            <input type="text" name="uf_codigo" value="{{ config.uf_codigo|default:'35' }}" maxlength="2"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono">
+                            <p class="text-[11px] text-slate-400 mt-1">35=SP · 33=RJ · 31=MG · 41=PR · 43=RS</p>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Ambiente SEFAZ</label>
+                            <select name="ambiente" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                                <option value="1" {% if not config or config.ambiente == 1 %}selected{% endif %}>Produção</option>
                                 <option value="2" {% if config and config.ambiente == 2 %}selected{% endif %}>Homologação</option>
                             </select>
                         </div>
-                        <div class="flex items-center">
-                            <input type="checkbox" name="ativo" id="ativo"
-                                   {% if not config or config.ativo %}checked{% endif %}
-                                   class="rounded border-gray-300 text-primary-purple focus:ring-primary-purple">
-                            <label for="ativo" class="ml-2 text-sm text-gray-700">Consulta automática ativa</label>
-                        </div>
-                        <button type="submit" class="btn btn-primary">
-                            <i class="fas fa-save mr-2"></i> Salvar Configuração
-                        </button>
                     </div>
+
+                    <div class="flex flex-wrap gap-6 pt-2 text-sm text-slate-700">
+                        <label class="inline-flex items-center gap-2">
+                            <input type="checkbox" name="ativo" {% if not config or config.ativo %}checked{% endif %} class="rounded border-slate-300">
+                            Consulta automática ativa
+                        </label>
+                        <label class="inline-flex items-center gap-2">
+                            <input type="checkbox" name="ciencia_automatica" {% if config and config.ciencia_automatica %}checked{% endif %} class="rounded border-slate-300">
+                            Enviar Ciência automática nas NF-es recebidas
+                        </label>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary">
+                        <i class="fas fa-save mr-2"></i> Salvar Certificado e Configuração
+                    </button>
                 </form>
             </div>
-        </div>
 
-        <!-- Sidebar: NSU + Logs -->
-        <div class="space-y-6">
-            {% if config %}
-            <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">
-                    <i class="fas fa-database text-gray-400 mr-2"></i> Estado NSU
-                </h3>
-                <div class="space-y-3 text-sm">
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Último NSU (NFe/CTe)</span>
-                        <span class="font-mono font-medium">{{ config.ult_nsu }}</span>
-                    </div>
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Máximo NSU</span>
-                        <span class="font-mono font-medium">{{ config.max_nsu }}</span>
-                    </div>
-                    {% if config.ult_nsu_nfse %}
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Último NSU (NFSe)</span>
-                        <span class="font-mono font-medium">{{ config.ult_nsu_nfse }}</span>
-                    </div>
-                    {% endif %}
-                    {% if config.ultima_consulta %}
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Última consulta</span>
-                        <span class="text-xs">{{ config.ultima_consulta|timesince }} atrás</span>
-                    </div>
-                    {% endif %}
+            <!-- Lista de CNPJs configurados -->
+            <div class="card overflow-hidden">
+                <div class="px-6 py-4 border-b border-slate-200">
+                    <h2 class="text-base font-bold text-slate-900">CNPJs Cadastrados nesta Empresa</h2>
                 </div>
-            </div>
-            {% endif %}
+                <div class="divide-y divide-slate-200">
+                    {% for cfg in configs %}
+                    <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div class="space-y-1">
+                            <div class="flex items-center gap-2">
+                                <span class="font-bold text-slate-900 text-sm">{{ cfg.razao_social|default:"Empresa" }}</span>
+                                {% if cfg.ativo %}
+                                <span class="px-2 py-0.5 text-[11px] bg-emerald-100 text-emerald-700 rounded-full font-medium">Ativo</span>
+                                {% else %}
+                                <span class="px-2 py-0.5 text-[11px] bg-slate-200 text-slate-600 rounded-full">Pausado</span>
+                                {% endif %}
+                                <span class="px-2 py-0.5 text-[11px] rounded-full {% if cfg.ambiente == 1 %}bg-blue-50 text-blue-700{% else %}bg-amber-50 text-amber-700{% endif %}">
+                                    {{ cfg.get_ambiente_display }}
+                                </span>
+                            </div>
+                            <p class="font-mono text-xs text-slate-500">
+                                CNPJ: {{ cfg.cnpj_formatado }} · NSU: {{ cfg.ult_nsu }} / {{ cfg.max_nsu }}
+                            </p>
+                            {% if cfg.certificado_valido_ate %}
+                            <p class="text-[11px] {% if cfg.certificado_vencido %}text-rose-600 font-semibold{% else %}text-slate-500{% endif %}">
+                                Certificado válido até {{ cfg.certificado_valido_ate|date:"d/m/Y H:i" }}
+                                {% if cfg.certificado_emissor %}· {{ cfg.certificado_emissor }}{% endif %}
+                            </p>
+                            {% endif %}
+                            {% if cfg.bloqueado_ate %}
+                            <p class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 inline-block mt-1">
+                                <i class="fas fa-hourglass-half mr-1"></i>
+                                SEFAZ DF-e em cooldown (cStat 656) até {{ cfg.bloqueado_ate|date:"d/m H:i" }} (NFS-e continua funcionando normalmente)
+                            </p>
+                            {% endif %}
+                        </div>
 
-            <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">
-                    <i class="fas fa-history text-gray-400 mr-2"></i> Log de Consultas
-                </h3>
-                <div class="space-y-2">
-                    {% for log in logs %}
-                    <div class="flex items-start gap-2 py-2 text-sm {% if not forloop.last %}border-b border-gray-100{% endif %}">
-                        {% if log.sucesso %}<i class="fas fa-check-circle text-green-500 mt-0.5"></i>
-                        {% else %}<i class="fas fa-times-circle text-red-500 mt-0.5"></i>{% endif %}
-                        <div>
-                            <p class="text-gray-800">{{ log.documentos_encontrados }} doc(s) · cStat {{ log.codigo_retorno|default:"—" }}</p>
-                            <p class="text-xs text-gray-500">{{ log.data_consulta|date:"d/m/Y H:i" }}</p>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <form method="post" class="inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="config_id" value="{{ cfg.pk }}">
+                                <button type="submit" name="acao" value="consultar_agora" class="btn btn-secondary text-xs py-1.5 px-2.5">
+                                    <i class="fas fa-sync-alt mr-1"></i> Consultar
+                                </button>
+                                <button type="submit" name="acao" value="toggle_ativo" class="btn btn-secondary text-xs py-1.5 px-2.5">
+                                    {% if cfg.ativo %}Pausar{% else %}Ativar{% endif %}
+                                </button>
+                                <button type="submit" name="acao" value="reset_nsu"
+                                        onclick="return confirm('Reiniciar NSU para 000000000000000 para rebaixar os últimos 90 dias na SEFAZ?');"
+                                        class="btn btn-secondary text-xs py-1.5 px-2.5" title="Rebaixar últimos 90 dias na próxima consulta SEFAZ">
+                                    <i class="fas fa-undo mr-1"></i> Zerar NSU
+                                </button>
+                            </form>
+                            {% now "Y" as ano_corrente %}
+                            <form method="post" action="{% url 'fiscal:buscar_historico_nfse' %}" class="inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="config_id" value="{{ cfg.pk }}">
+                                <input type="hidden" name="ano" value="{{ ano_corrente }}">
+                                <input type="hidden" name="next" value="{% url 'fiscal:configuracao' %}">
+                                <button type="submit" class="btn btn-secondary text-xs py-1.5 px-2.5" title="Puxar NFS-e do ano inteiro mês a mês">
+                                    <i class="fas fa-history text-teal-600 mr-1"></i> NFS-e {{ ano_corrente }}
+                                </button>
+                            </form>
+                            <a href="?editar={{ cfg.pk }}" class="btn btn-secondary text-xs py-1.5 px-2.5">Editar</a>
+                            <form method="post" class="inline" onsubmit="return confirm('Remover este CNPJ e certificado? Todos os documentos fiscais e logs vinculados a este certificado serão apagados.');">
+                                {% csrf_token %}
+                                <input type="hidden" name="config_id" value="{{ cfg.pk }}">
+                                <button type="submit" name="acao" value="excluir" class="px-2.5 py-1.5 text-xs rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50">
+                                    <i class="fas fa-trash"></i>
+                                </button>
+                            </form>
                         </div>
                     </div>
                     {% empty %}
-                    <p class="text-sm text-gray-500 text-center">Nenhuma consulta registrada.</p>
+                    <p class="p-6 text-center text-sm text-slate-500">Nenhum certificado cadastrado ainda.</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <!-- Logs de Consulta -->
+        <div>
+            <div class="card p-5">
+                <h3 class="text-base font-bold text-slate-900 mb-3">
+                    <i class="fas fa-history text-slate-400 mr-1.5"></i> Log de Consultas SEFAZ
+                </h3>
+                <div class="space-y-2.5 text-xs">
+                    {% for log in logs %}
+                    <div class="flex items-start gap-2.5 py-2 border-b border-slate-100 last:border-0">
+                        {% if log.sucesso %}<i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                        {% else %}<i class="fas fa-times-circle text-rose-500 mt-0.5"></i>{% endif %}
+                        <div class="min-w-0">
+                            <p class="font-medium text-slate-800">
+                                {{ log.get_tipo_consulta_display }} · {{ log.documentos_encontrados }} doc(s) · cStat {{ log.codigo_retorno|default:"—" }}
+                            </p>
+                            {% if log.mensagem_retorno %}
+                            <p class="text-slate-500 truncate">{{ log.mensagem_retorno|truncatechars:80 }}</p>
+                            {% endif %}
+                            <p class="text-slate-400">{{ log.data_consulta|date:"d/m/Y H:i" }}</p>
+                        </div>
+                    </div>
+                    {% empty %}
+                    <p class="text-slate-400 text-center py-4">Nenhuma consulta registrada.</p>
                     {% endfor %}
                 </div>
             </div>

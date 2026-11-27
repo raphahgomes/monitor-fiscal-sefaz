@@ -1,18 +1,21 @@
-# Monitor Fiscal SEFAZ
+# Monitor Fiscal — Plataforma Comercial Multi-Tenant
 
-Django>=5.0,<6.0
+Django>=5.0,<7.0
 cryptography>=42.0
+defusedxml>=0.7.1
 requests>=2.31
 pytz>=2024.1
 
-# Celery (opcional — para consulta automática periódica)
+# Celery (opcional — para consulta automática periódica em background)
 celery>=5.3
 redis>=5.0
+packaging>=23.0
 
 # Exportação
 openpyxl>=3.1
 weasyprint>=61.0
 
-# Servidor
+# Servidor & Estáticos
 gunicorn>=21.2
 psycopg2-binary>=2.9
+whitenoise>=6.6

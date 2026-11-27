@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Monitor Fiscal SEFAZ{% endblock %}</title>
+    <meta name="theme-color" content="{{ white_label.cor_primaria }}">
+    <link rel="manifest" href="{% url 'core:pwa_manifest' %}">
+    <title>{% block title %}{{ white_label.nome }}{% endblock %}</title>
 
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -12,8 +14,7 @@
             theme: {
                 extend: {
                     colors: {
-                        'primary-purple': '#6C3FA0',
-                        'deep-purple': '#4A2170',
+                        'brand': '{{ white_label.cor_primaria }}',
                     }
                 }
             }
@@ -23,74 +24,229 @@
     <!-- Font Awesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 
-    <!-- Alpine.js (para interatividade) -->
+    <!-- Alpine.js -->
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
 
     <style>
+        :root {
+            --brand-primary: {{ white_label.cor_primaria|default:'#1d4ed8' }};
+        }
+        [x-cloak] { display: none !important; }
+        .bg-brand { background-color: var(--brand-primary) !important; }
+        .text-brand { color: var(--brand-primary) !important; }
+        .border-brand { border-color: var(--brand-primary) !important; }
         .btn {
-            @apply inline-flex items-center px-4 py-2 rounded-lg font-medium text-sm transition-colors duration-200;
+            display: inline-flex;
+            align-items: center;
+            padding: 0.5rem 1rem;
+            border-radius: 0.5rem;
+            font-weight: 500;
+            font-size: 0.875rem;
+            line-height: 1.25rem;
+            transition: all 0.15s ease-in-out;
+            cursor: pointer;
         }
         .btn-primary {
-            @apply bg-primary-purple text-white hover:bg-deep-purple;
+            background-color: var(--brand-primary);
+            color: #ffffff;
+            border: 1px solid transparent;
+        }
+        .btn-primary:hover {
+            filter: brightness(0.92);
         }
         .btn-secondary {
-            @apply bg-white text-gray-700 border border-gray-300 hover:bg-gray-50;
+            background-color: #ffffff;
+            color: #334155;
+            border: 1px solid #cbd5e1;
+        }
+        .btn-secondary:hover {
+            background-color: #f8fafc;
         }
         .card {
-            @apply bg-white rounded-xl border border-gray-200 shadow-sm;
+            background-color: #ffffff;
+            border-radius: 0.75rem;
+            border: 1px solid #e2e8f0;
+            box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
         }
     </style>
 
     {% block extra_head %}{% endblock %}
 </head>
-<body class="bg-gray-50 min-h-screen">
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col"
+      x-data="{ pwaPrompt: null, showInstallHelp: false }"
+      @beforeinstallprompt.window.prevent="pwaPrompt = $event">
+
     <!-- Navbar -->
-    <nav class="bg-white border-b border-gray-200 shadow-sm">
+    <nav class="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div class="container mx-auto px-4">
-            <div class="flex items-center justify-between h-16">
-                <a href="{% url 'fiscal:dashboard' %}" class="flex items-center gap-3">
-                    <div class="w-10 h-10 bg-primary-purple rounded-lg flex items-center justify-center">
+            <div class="flex items-center justify-between h-16 gap-4">
+                <a href="{% if user.is_authenticated and user.is_superuser %}{% url 'core:gestao_dashboard' %}{% elif user.is_authenticated %}{% url 'fiscal:dashboard' %}{% else %}{% url 'core:login' %}{% endif %}"
+                   class="flex items-center gap-3 min-w-0">
+                    {% if white_label.logo_data_uri %}
+                    <img src="{{ white_label.logo_data_uri }}" alt="{{ white_label.nome }}"
+                         class="h-10 max-w-[140px] object-contain rounded">
+                    {% else %}
+                    <div class="w-10 h-10 bg-brand rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm">
                         <i class="fas fa-file-invoice text-white text-lg"></i>
                     </div>
-                    <div>
-                        <span class="text-lg font-bold text-gray-900">Monitor Fiscal</span>
-                        <span class="text-xs text-gray-500 block -mt-1">SEFAZ · DF-e · NFS-e</span>
+                    {% endif %}
+                    <div class="truncate">
+                        <span class="text-base sm:text-lg font-bold text-slate-900 block leading-tight truncate">{{ white_label.nome }}</span>
+                        <span class="text-[11px] text-slate-500 block leading-tight truncate">{{ white_label.subtitulo }}</span>
                     </div>
                 </a>
-                <div class="flex items-center gap-4">
-                    <a href="{% url 'fiscal:dashboard' %}" class="text-sm text-gray-600 hover:text-primary-purple">
-                        <i class="fas fa-chart-line mr-1"></i> Dashboard
-                    </a>
-                    <a href="{% url 'fiscal:documento_list' %}" class="text-sm text-gray-600 hover:text-primary-purple">
-                        <i class="fas fa-list mr-1"></i> Documentos
-                    </a>
-                    <a href="{% url 'fiscal:configuracao' %}" class="text-sm text-gray-600 hover:text-primary-purple">
-                        <i class="fas fa-cog mr-1"></i> Config
-                    </a>
-                    <a href="{% url 'admin:index' %}" class="text-sm text-gray-600 hover:text-primary-purple">
-                        <i class="fas fa-lock mr-1"></i> Admin
-                    </a>
+
+                {% if user.is_authenticated %}
+                <div class="flex items-center gap-3 sm:gap-4">
+                    {% if orgs_usuario|length > 1 %}
+                    <div class="relative" x-data="{ openOrg: false }">
+                        <button @click="openOrg = !openOrg" type="button"
+                                class="flex items-center gap-2 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-200">
+                            <i class="fas fa-building text-slate-500"></i>
+                            <span class="max-w-[140px] truncate">{{ org_atual.nome|default:"Selecionar cliente" }}</span>
+                            <i class="fas fa-chevron-down text-[10px]"></i>
+                        </button>
+                        <div x-show="openOrg" x-cloak @click.away="openOrg = false"
+                             class="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40 max-h-80 overflow-y-auto">
+                            <div class="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase">Trocar Empresa</div>
+                            {% for o in orgs_usuario %}
+                            <form method="post" action="{% url 'core:selecionar_org' o.pk %}">
+                                {% csrf_token %}
+                                <button type="submit"
+                                        class="w-full text-left px-3 py-2 text-xs hover:bg-slate-50 flex items-center justify-between {% if org_atual and org_atual.pk == o.pk %}font-bold text-brand bg-slate-50{% else %}text-slate-700{% endif %}">
+                                    <span class="truncate">{{ o.nome }}</span>
+                                    {% if org_atual and org_atual.pk == o.pk %}<i class="fas fa-check text-brand"></i>{% endif %}
+                                </button>
+                            </form>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endif %}
+
+                    <div class="hidden lg:flex items-center gap-4 text-sm">
+                        {% if user.is_superuser %}
+                        <a href="{% url 'core:gestao_dashboard' %}" class="text-slate-700 hover:text-brand font-semibold">
+                            <i class="fas fa-key mr-1"></i> Licenças &amp; Clientes
+                        </a>
+                        <a href="{% url 'core:gestao_cliente_create' %}" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 text-xs font-semibold">
+                            <i class="fas fa-plus mr-1"></i> Nova Licença
+                        </a>
+                        {% elif org_atual %}
+                        <a href="{% url 'fiscal:dashboard' %}" class="text-slate-600 hover:text-brand font-medium">
+                            <i class="fas fa-chart-line mr-1"></i> Dashboard
+                        </a>
+                        <a href="{% url 'fiscal:documento_list' %}" class="text-slate-600 hover:text-brand font-medium">
+                            <i class="fas fa-list mr-1"></i> Documentos
+                        </a>
+                        <a href="{% url 'fiscal:configuracao' %}" class="text-slate-600 hover:text-brand font-medium">
+                            <i class="fas fa-certificate mr-1"></i> Certificados
+                        </a>
+                        <a href="{% url 'core:minha_empresa' %}" class="text-slate-600 hover:text-brand font-medium">
+                            <i class="fas fa-sliders-h mr-1"></i> Empresa
+                        </a>
+                        {% endif %}
+                    </div>
+
+                    {% if not user.is_superuser %}
+                    <!-- Botão Instalar App (PWA) -->
+                    <button type="button"
+                            @click="if (pwaPrompt) { pwaPrompt.prompt(); pwaPrompt = null; } else { showInstallHelp = true; }"
+                            class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-brand bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                            title="Instalar atalho/aplicativo no computador">
+                        <i class="fas fa-desktop"></i>
+                        <span>Instalar App</span>
+                    </button>
+                    {% endif %}
+
+                    <!-- Menu Usuário -->
+                    <div class="relative" x-data="{ openUser: false }">
+                        <button @click="openUser = !openUser" type="button"
+                                class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700">
+                            <i class="fas fa-user-circle text-slate-500 text-sm"></i>
+                            <span class="hidden sm:inline max-w-[110px] truncate">{{ user.username }}</span>
+                            <i class="fas fa-chevron-down text-[10px] text-slate-400"></i>
+                        </button>
+                        <div x-show="openUser" x-cloak @click.away="openUser = false"
+                             class="absolute right-0 mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-40">
+                            <div class="px-4 py-2 border-b border-slate-100">
+                                <p class="text-xs font-semibold text-slate-900 truncate">{{ user.username }}</p>
+                                {% if user.is_superuser %}
+                                <span class="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-slate-900 text-white">Administrador</span>
+                                {% elif org_atual %}
+                                <p class="text-[11px] text-slate-500 truncate">{{ org_atual.nome }}</p>
+                                {% endif %}
+                            </div>
+                            {% if user.is_superuser %}
+                            <a href="{% url 'core:gestao_dashboard' %}" class="block px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-key mr-2 w-4"></i> Painel de Licenças
+                            </a>
+                            <a href="{% url 'core:gestao_cliente_create' %}" class="block lg:hidden px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-plus mr-2 w-4"></i> Nova Licença
+                            </a>
+                            {% elif org_atual %}
+                            <a href="{% url 'fiscal:dashboard' %}" class="block lg:hidden px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-chart-line mr-2 w-4"></i> Dashboard
+                            </a>
+                            <a href="{% url 'fiscal:documento_list' %}" class="block lg:hidden px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-list mr-2 w-4"></i> Documentos
+                            </a>
+                            <a href="{% url 'fiscal:configuracao' %}" class="block lg:hidden px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-certificate mr-2 w-4"></i> Certificados
+                            </a>
+                            <a href="{% url 'core:minha_empresa' %}" class="block px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-sliders-h mr-2 w-4"></i> Minha Empresa / White-Label
+                            </a>
+                            <a href="{% url 'core:meu_perfil' %}" class="block px-4 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                                <i class="fas fa-user-cog mr-2 w-4"></i> Meu Perfil / E-mail e Senha
+                            </a>
+                            {% endif %}
+                            <form method="post" action="{% url 'core:logout' %}" class="border-t border-slate-100 mt-1">
+                                {% csrf_token %}
+                                <button type="submit" class="w-full text-left px-4 py-2 text-xs text-rose-600 hover:bg-rose-50">
+                                    <i class="fas fa-sign-out-alt mr-2 w-4"></i> Sair
+                                </button>
+                            </form>
+                        </div>
+                    </div>
                 </div>
+                {% endif %}
             </div>
         </div>
     </nav>
+
+    <!-- Banner Aviso E-mail de Recuperação Ausente (Clientes) -->
+    {% if user.is_authenticated and not user.is_superuser and not user.email %}
+    <div class="bg-sky-50 border-b border-sky-200 text-sky-900 text-xs py-2 px-4 text-center">
+        <i class="fas fa-envelope mr-1"></i>
+        Cadastre seu e-mail em <a href="{% url 'core:meu_perfil' %}" class="font-bold underline">Meu Perfil</a> para habilitar a recuperação de senha caso precise.
+    </div>
+    {% endif %}
+
+    <!-- Banner Aviso Licença Próxima do Vencimento -->
+    {% if user.is_authenticated and licenca_atual and licenca_atual.dias_restantes != None and licenca_atual.dias_restantes <= 10 and licenca_atual.esta_valida %}
+    <div class="bg-amber-50 border-b border-amber-200 text-amber-900 text-xs py-2 px-4 text-center">
+        <i class="fas fa-exclamation-triangle mr-1"></i>
+        Sua licença vence em <strong>{{ licenca_atual.dias_restantes }} dia(s)</strong>
+        ({{ licenca_atual.data_expiracao|date:"d/m/Y" }}). Entre em contato com o suporte para renovação.
+    </div>
+    {% endif %}
 
     <!-- Messages -->
     {% if messages %}
     <div class="container mx-auto px-4 mt-4">
         {% for message in messages %}
-        <div class="mb-2 px-4 py-3 rounded-lg text-sm flex items-center gap-2
-            {% if message.tags == 'success' %}bg-green-50 border border-green-200 text-green-800
-            {% elif message.tags == 'error' %}bg-red-50 border border-red-200 text-red-800
-            {% elif message.tags == 'warning' %}bg-yellow-50 border border-yellow-200 text-yellow-800
-            {% else %}bg-blue-50 border border-blue-200 text-blue-800{% endif %}"
+        <div class="mb-2 px-4 py-3 rounded-lg text-sm flex items-center gap-2 border
+            {% if message.tags == 'success' %}bg-emerald-50 border-emerald-200 text-emerald-800
+            {% elif message.tags == 'error' %}bg-rose-50 border-rose-200 text-rose-800
+            {% elif message.tags == 'warning' %}bg-amber-50 border-amber-200 text-amber-800
+            {% else %}bg-sky-50 border-sky-200 text-sky-800{% endif %}"
             x-data="{ show: true }" x-show="show" x-transition>
             {% if message.tags == 'success' %}<i class="fas fa-check-circle"></i>
             {% elif message.tags == 'error' %}<i class="fas fa-exclamation-circle"></i>
             {% elif message.tags == 'warning' %}<i class="fas fa-exclamation-triangle"></i>
             {% else %}<i class="fas fa-info-circle"></i>{% endif %}
-            {{ message }}
-            <button @click="show = false" class="ml-auto text-gray-400 hover:text-gray-600">
+            <span>{{ message }}</span>
+            <button @click="show = false" class="ml-auto text-slate-400 hover:text-slate-600">
                 <i class="fas fa-times"></i>
             </button>
         </div>
@@ -99,17 +255,48 @@
     {% endif %}
 
     <!-- Content -->
-    <main>
+    <main class="flex-1">
         {% block content %}{% endblock %}
     </main>
 
     <!-- Footer -->
-    <footer class="mt-12 py-6 border-t border-gray-200 bg-white">
-        <div class="container mx-auto px-4 text-center text-sm text-gray-500">
-            Monitor Fiscal SEFAZ &mdash; Consulta automatizada de DF-e via webservice e NFS-e via portal
+    <footer class="mt-12 py-5 border-t border-slate-200 bg-white">
+        <div class="container mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+            <span>{{ white_label.nome }} &mdash; {{ white_label.subtitulo }}</span>
+            <span>Versão {{ app_version }}</span>
         </div>
     </footer>
 
+    <!-- Modal Ajuda Instalação PWA -->
+    <div x-show="showInstallHelp" x-cloak
+         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200" @click.away="showInstallHelp = false">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-base font-bold text-slate-900">
+                    <i class="fas fa-desktop text-brand mr-2"></i> Usar como Aplicativo
+                </h3>
+                <button @click="showInstallHelp = false" class="text-slate-400 hover:text-slate-600">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <p class="text-sm text-slate-600 mb-3">
+                Você pode instalar este sistema como um aplicativo dedicado no seu computador (janela própria e atalho na Área de Trabalho):
+            </p>
+            <ul class="text-xs text-slate-600 space-y-2 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <li><strong>Google Chrome:</strong> Clique no ícone <i class="fas fa-download"></i> na barra de endereços ou em <em>Menu &rarr; Salvar e compartilhar &rarr; Instalar {{ white_label.nome }}</em>.</li>
+                <li><strong>Microsoft Edge:</strong> Clique em <em>Menu (&hellip;) &rarr; Aplicativos &rarr; Instalar este site como um aplicativo</em>.</li>
+            </ul>
+            <div class="mt-4 text-right">
+                <button @click="showInstallHelp = false" class="btn btn-primary">Entendi</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/sw.js').catch(() => {});
+        }
+    </script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

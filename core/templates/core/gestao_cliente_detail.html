@@ -1,0 +1,308 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ org.nome }} — Gestão de Licença{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-6">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+        <div>
+            <nav class="text-xs text-slate-500 mb-1">
+                <a href="{% url 'core:gestao_dashboard' %}" class="hover:text-brand">Painel de Licenças</a>
+                <span class="mx-1.5">&rsaquo;</span>
+                <span>{{ org.nome }}</span>
+            </nav>
+            <div class="flex items-center gap-3">
+                <h1 class="text-2xl font-bold text-slate-900">{{ org.nome }}</h1>
+                <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full border {{ licenca.badge_css }}">
+                    {{ licenca.label_efetivo }}
+                </span>
+            </div>
+            <p class="text-xs text-slate-500 font-mono mt-1">
+                Chave: {{ licenca.chave }} · Uso de cota: {{ total_cnpjs }}/{{ licenca.max_cnpjs }} CNPJ(s) · {{ membros|length }}/{{ licenca.max_usuarios }} usuário(s)
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <form method="post" action="{% url 'core:gestao_licenca_action' org.pk %}" class="flex flex-wrap gap-2">
+                {% csrf_token %}
+                <button type="submit" name="acao" value="ativar" class="btn bg-emerald-600 text-white hover:bg-emerald-700 text-xs">
+                    <i class="fas fa-check mr-1"></i> Autorizar / Ativar
+                </button>
+                <button type="submit" name="acao" value="renovar_30d" class="btn btn-secondary text-xs">
+                    <i class="fas fa-calendar-plus mr-1"></i> +30 Dias
+                </button>
+                <button type="submit" name="acao" value="renovar_1ano" class="btn btn-secondary text-xs">
+                    <i class="fas fa-calendar-check mr-1"></i> +1 Ano
+                </button>
+                <button type="submit" name="acao" value="suspender" class="btn bg-amber-500 text-white hover:bg-amber-600 text-xs">
+                    <i class="fas fa-pause mr-1"></i> Suspender
+                </button>
+                <button type="submit" name="acao" value="revogar" class="btn bg-rose-600 text-white hover:bg-rose-700 text-xs">
+                    <i class="fas fa-ban mr-1"></i> Revogar
+                </button>
+            </form>
+            <form method="post" action="{% url 'core:gestao_licenca_action' org.pk %}"
+                  onsubmit="return confirm('Excluir permanentemente esta licença, usuários exclusivos e dados desta empresa cliente?');">
+                {% csrf_token %}
+                <button type="submit" name="acao" value="excluir_cliente" class="btn border border-rose-300 text-rose-700 bg-white hover:bg-rose-50 text-xs">
+                    <i class="fas fa-trash mr-1"></i> Excluir Cliente
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- Coluna principal: Instruções de Acesso + Parâmetros da Licença -->
+        <div class="lg:col-span-2 space-y-6">
+            <!-- Como o cliente entra -->
+            <div class="card p-5 bg-slate-50 border-slate-200" x-data="{ copiado: false }">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
+                    <h2 class="text-sm font-bold text-slate-900">
+                        <i class="fas fa-paper-plane text-brand mr-1.5"></i> Dados para Enviar ao Cliente Acessar Online
+                    </h2>
+                    <button type="button"
+                            @click="navigator.clipboard.writeText(document.getElementById('instrucoes-cliente').value); copiado = true; setTimeout(() => copiado = false, 2500)"
+                            class="btn btn-primary text-xs py-1.5 px-3">
+                        <i class="fas fa-copy mr-1"></i>
+                        <span x-text="copiado ? 'Copiado!' : 'Copiar Instruções'"></span>
+                    </button>
+                </div>
+                <textarea id="instrucoes-cliente" readonly rows="4"
+                          class="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-slate-700">{% if membros %}Acesso ao Sistema Fiscal ({{ org.nome }}):
+Login: {{ url_clientes }}
+Usuário(s): {% for m in membros %}{{ m.usuario.username }}{% if not forloop.last %}, {% endif %}{% endfor %}
+Após entrar, acesse "Certificados" para enviar seu arquivo .pfx / .p12.{% else %}Ativação de Licença ({{ org.nome }}):
+Acesse: {{ url_ativacao }}
+Chave de Licença: {{ licenca.chave }}
+Crie seu usuário, informe seu e-mail e envie seu certificado .pfx / .p12 em seguida.{% endif %}</textarea>
+                <p class="text-[11px] text-slate-500 mt-2">
+                    Para testar localmente neste computador: <span class="font-mono">{{ url_clientes_local }}</span>
+                </p>
+            </div>
+
+            <!-- Edição comercial da licença -->
+            <div class="card p-6">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-base font-bold text-slate-900">Configurações Comerciais da Licença</h2>
+                    <form method="post" action="{% url 'core:gestao_licenca_action' org.pk %}">
+                        {% csrf_token %}
+                        <button type="submit" name="acao" value="regenerar_chave" class="text-xs text-slate-500 hover:text-brand">
+                            <i class="fas fa-sync-alt mr-1"></i> Gerar Nova Chave
+                        </button>
+                    </form>
+                </div>
+
+                <form method="post" class="space-y-4">
+                    {% csrf_token %}
+                    <input type="hidden" name="acao_form" value="salvar_licenca">
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Nome / Razão Social</label>
+                            <input type="text" name="nome" value="{{ org.nome }}" required class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">CNPJ/CPF Principal</label>
+                            <input type="text" name="documento" value="{{ org.documento }}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">E-mail</label>
+                            <input type="email" name="email_contato" value="{{ org.email_contato }}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Telefone</label>
+                            <input type="text" name="telefone" value="{{ org.telefone }}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-100">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Plano</label>
+                            <select name="plano" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                                {% for val, label in planos %}
+                                <option value="{{ val }}" {% if licenca.plano == val %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+                            <select name="status" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                                {% for val, label in statuses %}
+                                <option value="{{ val }}" {% if licenca.status == val %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Expiração</label>
+                            <input type="date" name="data_expiracao"
+                                   value="{% if licenca.data_expiracao %}{{ licenca.data_expiracao|date:'Y-m-d' }}{% endif %}"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Máx. CNPJs</label>
+                            <input type="number" name="max_cnpjs" value="{{ licenca.max_cnpjs }}" min="1"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Máx. Usuários</label>
+                            <input type="number" name="max_usuarios" value="{{ licenca.max_usuarios }}" min="1"
+                                   class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-5 pt-2 text-xs text-slate-700">
+                        <label class="inline-flex items-center gap-2">
+                            <input type="checkbox" name="org_ativo" {% if org.ativo %}checked{% endif %} class="rounded border-slate-300">
+                            Organização Ativa
+                        </label>
+                        <label class="inline-flex items-center gap-2">
+                            <input type="checkbox" name="consulta_automatica_habilitada" {% if licenca.consulta_automatica_habilitada %}checked{% endif %} class="rounded border-slate-300">
+                            Consulta Automática Habilitada
+                        </label>
+                        <label class="inline-flex items-center gap-2">
+                            <input type="checkbox" name="manifestacao_habilitada" {% if licenca.manifestacao_habilitada %}checked{% endif %} class="rounded border-slate-300">
+                            Manifestação Habilitada
+                        </label>
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Observações Comerciais</label>
+                        <textarea name="observacoes_admin" rows="2" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">{{ licenca.observacoes_admin }}</textarea>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary">
+                        <i class="fas fa-save mr-2"></i> Salvar Alterações
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Usuários do Cliente -->
+        <div class="space-y-6">
+            <div class="card p-6">
+                <h2 class="text-base font-bold text-slate-900 mb-3">Usuários de Acesso ({{ membros|length }}/{{ licenca.max_usuarios }})</h2>
+                <div class="space-y-3 mb-5">
+                    {% for m in membros %}
+                    <div class="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div>
+                                <span class="font-bold text-slate-900">{{ m.usuario.username }}</span>
+                                <span class="text-slate-500 ml-1">· {{ m.get_papel_display }}</span>
+                            </div>
+                            <div class="flex items-center gap-1">
+                                <form method="post" class="inline">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="acao_form" value="toggle_usuario">
+                                    <input type="hidden" name="membro_id" value="{{ m.pk }}">
+                                    <button type="submit" class="px-2 py-0.5 rounded {% if m.ativo %}bg-emerald-100 text-emerald-700{% else %}bg-rose-100 text-rose-700{% endif %}">
+                                        {% if m.ativo %}Ativo{% else %}Bloqueado{% endif %}
+                                    </button>
+                                </form>
+                                <form method="post" class="inline" onsubmit="return confirm('Desvincular {{ m.usuario.username }} desta empresa?');">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="acao_form" value="desvincular_usuario">
+                                    <input type="hidden" name="membro_id" value="{{ m.pk }}">
+                                    <button type="submit" title="Desvincular desta empresa" class="px-2 py-0.5 rounded border border-slate-300 text-slate-600 hover:bg-rose-50 hover:text-rose-700">
+                                        <i class="fas fa-unlink"></i>
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+
+                        {% if m.outras_empresas %}
+                        <p class="text-[11px] text-sky-700">
+                            <i class="fas fa-building mr-1"></i> Também vinculado a: {{ m.outras_empresas|join:", " }}
+                        </p>
+                        {% endif %}
+
+                        <!-- E-mail do usuário + Enviar Reset -->
+                        <form method="post" class="flex gap-1.5">
+                            {% csrf_token %}
+                            <input type="hidden" name="acao_form" value="atualizar_email_usuario">
+                            <input type="hidden" name="membro_id" value="{{ m.pk }}">
+                            <input type="email" name="email_usuario" value="{{ m.usuario.email }}" required
+                                   placeholder="E-mail (obrigatório p/ reset)"
+                                   class="flex-1 border border-slate-300 rounded px-2 py-1 text-xs bg-white">
+                            <button type="submit" class="px-2 py-1 border border-slate-300 bg-white hover:bg-slate-100 rounded text-xs">
+                                Salvar E-mail
+                            </button>
+                        </form>
+
+                        {% if m.usuario.email %}
+                        <form method="post">
+                            {% csrf_token %}
+                            <input type="hidden" name="acao_form" value="enviar_reset_email">
+                            <input type="hidden" name="membro_id" value="{{ m.pk }}">
+                            <button type="submit" class="w-full px-2 py-1 bg-sky-50 border border-sky-200 text-sky-800 hover:bg-sky-100 rounded text-[11px] font-medium">
+                                <i class="fas fa-envelope mr-1"></i> Enviar link de redefinição para {{ m.usuario.email }}
+                            </button>
+                        </form>
+                        {% else %}
+                        <p class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                            <i class="fas fa-exclamation-circle mr-1"></i> Sem e-mail cadastrado — salve um e-mail acima para habilitar reset.
+                        </p>
+                        {% endif %}
+
+                        <!-- Redefinição direta de senha pelo Administrador -->
+                        <form method="post" class="flex gap-1.5">
+                            {% csrf_token %}
+                            <input type="hidden" name="acao_form" value="redefinir_senha">
+                            <input type="hidden" name="membro_id" value="{{ m.pk }}">
+                            <input type="password" name="senha_redefinida" placeholder="Definir nova senha manualmente" minlength="6" required
+                                   class="flex-1 border border-slate-300 rounded px-2 py-1 text-xs bg-white">
+                            <button type="submit" class="px-2 py-1 bg-slate-800 text-white rounded text-xs">Trocar</button>
+                        </form>
+                    </div>
+                    {% empty %}
+                    <p class="text-xs text-slate-500">Nenhum usuário vinculado ainda. Vincule um usuário existente ou crie um novo abaixo.</p>
+                    {% endfor %}
+                </div>
+
+                {% if usuarios_disponiveis %}
+                <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2 pt-3 border-t border-slate-200">
+                    Vincular Usuário Existente (Multi-Empresa)
+                </h3>
+                <form method="post" class="space-y-2 mb-5">
+                    {% csrf_token %}
+                    <input type="hidden" name="acao_form" value="vincular_usuario_existente">
+                    <select name="usuario_id" required class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                        <option value="">Selecione um usuário já cadastrado...</option>
+                        {% for u in usuarios_disponiveis %}
+                        <option value="{{ u.pk }}">{{ u.username }}{% if u.email %} ({{ u.email }}){% endif %}</option>
+                        {% endfor %}
+                    </select>
+                    <select name="papel" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                        {% for val, label in papeis %}
+                        <option value="{{ val }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="w-full btn btn-secondary justify-center text-xs py-1.5">
+                        <i class="fas fa-link mr-1.5"></i> Vincular a Esta Empresa
+                    </button>
+                </form>
+                {% endif %}
+
+                <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2 pt-3 border-t border-slate-200">Criar Novo Usuário</h3>
+                <form method="post" class="space-y-2.5">
+                    {% csrf_token %}
+                    <input type="hidden" name="acao_form" value="adicionar_usuario">
+                    <input type="text" name="novo_username" required placeholder="Usuário (login) *"
+                           class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                    <input type="email" name="novo_email" required placeholder="E-mail (p/ redefinição de senha) *"
+                           class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                    <input type="password" name="nova_senha" required minlength="6" placeholder="Senha inicial *"
+                           class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                    <select name="papel" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
+                        {% for val, label in papeis %}
+                        <option value="{{ val }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="w-full btn btn-primary justify-center text-xs py-2">
+                        <i class="fas fa-user-plus mr-1.5"></i> Criar Novo Usuário
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

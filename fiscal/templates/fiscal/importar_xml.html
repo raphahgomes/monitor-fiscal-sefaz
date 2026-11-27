@@ -1,83 +1,116 @@
 {% extends 'base.html' %}
 
-{% block title %}Importar XML{% endblock %}
+{% block title %}Importar XML / ZIP — {{ white_label.nome }}{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-6">
-    <div class="mb-6">
-        <nav class="text-sm text-gray-500 mb-2">
-            <a href="{% url 'fiscal:dashboard' %}" class="hover:text-primary-purple">Fiscal</a>
-            <span class="mx-2">›</span>
-            <span class="text-gray-900">Importar XML</span>
-        </nav>
-        <h1 class="text-2xl font-bold text-gray-900">
-            <i class="fas fa-upload text-primary-purple mr-2"></i> Importar XML
-        </h1>
-        <p class="text-gray-600 mt-1">Importe manualmente arquivos XML de NFe, CTe, MDFe, NFSe ou CC-e</p>
+<div class="container mx-auto px-4 py-6 max-w-4xl">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+        <div>
+            <h1 class="text-2xl font-bold text-slate-900">
+                <i class="fas fa-upload text-brand mr-2"></i> Importar Documentos Fiscais
+            </h1>
+            <p class="text-slate-500 text-sm mt-1">Envie arquivos XML individuais, pacotes .zip de XMLs ou importe via URL externa</p>
+        </div>
+        <a href="{% url 'fiscal:documento_list' %}" class="btn btn-secondary">Voltar</a>
     </div>
 
-    <div class="max-w-2xl">
-        <!-- Upload de Arquivos -->
-        <div class="card p-6 mb-6">
-            <h2 class="text-lg font-semibold text-gray-900 mb-4">
-                <i class="fas fa-file-upload text-gray-400 mr-2"></i> Upload de Arquivos XML
-            </h2>
-            <form method="post" enctype="multipart/form-data">
+    {% include 'fiscal/components/_nav_tabs.html' %}
+
+    <div x-data="{ activeTab: 'upload' }">
+        <div class="flex border-b border-slate-200">
+            <button @click="activeTab = 'upload'" type="button"
+                    :class="activeTab === 'upload' ? 'border-brand text-brand' : 'border-transparent text-slate-500'"
+                    class="px-5 py-3 text-sm font-medium border-b-2 transition">
+                <i class="fas fa-file-upload mr-1.5"></i> Upload XML / ZIP
+            </button>
+            <button @click="activeTab = 'url'" type="button"
+                    :class="activeTab === 'url' ? 'border-brand text-brand' : 'border-transparent text-slate-500'"
+                    class="px-5 py-3 text-sm font-medium border-b-2 transition">
+                <i class="fas fa-link mr-1.5"></i> Importar por URL
+            </button>
+        </div>
+
+        <div x-show="activeTab === 'upload'" class="card rounded-t-none p-6" x-data="xmlUploader()">
+            <form method="post" enctype="multipart/form-data" action="{% url 'fiscal:importar_xml' %}">
                 {% csrf_token %}
-                <div class="border-2 border-dashed border-gray-300 rounded-xl p-8 text-center hover:border-primary-purple transition"
-                     x-data="{ files: [] }"
-                     @dragover.prevent="$el.classList.add('border-primary-purple', 'bg-purple-50')"
-                     @dragleave="$el.classList.remove('border-primary-purple', 'bg-purple-50')"
-                     @drop.prevent="$el.classList.remove('border-primary-purple', 'bg-purple-50'); files = $event.dataTransfer.files; $refs.fileInput.files = files">
-                    <i class="fas fa-cloud-upload-alt text-4xl text-gray-400 mb-3"></i>
-                    <p class="text-gray-600 mb-2">Arraste arquivos XML aqui ou</p>
+                <div class="border-2 border-dashed rounded-xl p-10 text-center transition"
+                     :class="dragging ? 'border-brand bg-blue-50/40' : 'border-slate-300 bg-slate-50'"
+                     @dragover.prevent="dragging = true"
+                     @dragleave.prevent="dragging = false"
+                     @drop.prevent="handleDrop($event)">
+                    <i class="fas fa-cloud-upload-alt text-4xl mb-3" :class="dragging ? 'text-brand' : 'text-slate-400'"></i>
+                    <p class="text-base font-semibold text-slate-900 mb-1">Arraste arquivos .xml ou .zip aqui</p>
+                    <p class="text-xs text-slate-500 mb-4">Suporta NF-e, NFC-e, CT-e, MDF-e, NFS-e (SPED, ABRASF, Municipal) e CC-e</p>
                     <label class="btn btn-primary cursor-pointer">
-                        <i class="fas fa-folder-open mr-1"></i> Selecionar Arquivos
-                        <input type="file" name="arquivos_xml" multiple accept=".xml"
-                               x-ref="fileInput"
-                               @change="files = $event.target.files"
-                               class="hidden">
+                        <i class="fas fa-folder-open mr-1.5"></i> Selecionar Arquivos
+                        <input type="file" name="arquivos_xml" multiple accept=".xml,.zip" class="hidden" @change="handleFiles($event)">
                     </label>
-                    <template x-if="files.length > 0">
-                        <div class="mt-4 text-left">
-                            <p class="text-sm font-medium text-gray-700 mb-2">
-                                <span x-text="files.length"></span> arquivo(s) selecionado(s):
-                            </p>
-                            <template x-for="file in files">
-                                <p class="text-xs text-gray-500 font-mono" x-text="file.name"></p>
-                            </template>
-                        </div>
-                    </template>
                 </div>
-                <button type="submit" class="mt-4 btn btn-primary w-full justify-center">
-                    <i class="fas fa-upload mr-2"></i> Importar
-                </button>
+
+                <div x-show="files.length > 0" x-cloak class="mt-5">
+                    <p class="text-xs font-semibold text-slate-600 mb-2"><span x-text="files.length"></span> arquivo(s) selecionado(s):</p>
+                    <div class="space-y-1.5 max-h-48 overflow-y-auto mb-4">
+                        <template x-for="(file, idx) in files" :key="idx">
+                            <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs">
+                                <span class="font-medium text-slate-800" x-text="file.name"></span>
+                                <button type="button" @click="removeFile(idx)" class="text-rose-500 hover:text-rose-700"><i class="fas fa-times"></i></button>
+                            </div>
+                        </template>
+                    </div>
+                    <button type="submit" class="btn btn-primary">
+                        <i class="fas fa-upload mr-1.5"></i> Importar Documentos
+                    </button>
+                </div>
             </form>
         </div>
 
-        <!-- Dicas -->
-        <div class="card p-6">
-            <h3 class="text-sm font-semibold text-gray-700 mb-3">
-                <i class="fas fa-info-circle text-blue-500 mr-1"></i> Tipos suportados
-            </h3>
-            <ul class="text-sm text-gray-600 space-y-2">
-                <li class="flex items-center gap-2">
-                    <i class="fas fa-check text-green-500"></i> NF-e (Nota Fiscal Eletrônica)
-                </li>
-                <li class="flex items-center gap-2">
-                    <i class="fas fa-check text-green-500"></i> CT-e (Conhecimento de Transporte)
-                </li>
-                <li class="flex items-center gap-2">
-                    <i class="fas fa-check text-green-500"></i> MDF-e (Manifesto de Documentos Fiscais)
-                </li>
-                <li class="flex items-center gap-2">
-                    <i class="fas fa-check text-green-500"></i> NFS-e (Nota Fiscal de Serviço)
-                </li>
-                <li class="flex items-center gap-2">
-                    <i class="fas fa-check text-green-500"></i> CC-e (Carta de Correção Eletrônica)
-                </li>
-            </ul>
+        <div x-show="activeTab === 'url'" x-cloak class="card rounded-t-none p-6">
+            <form method="post" action="{% url 'fiscal:importar_xml_url' %}" class="max-w-xl mx-auto space-y-4">
+                {% csrf_token %}
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Link público do XML</label>
+                    <div class="flex gap-2">
+                        <input type="url" name="url_xml" required placeholder="https://..."
+                               class="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                        <button type="submit" class="btn btn-primary">Importar</button>
+                    </div>
+                    <p class="text-xs text-slate-400 mt-2">Protegido contra acesso a endereços internos/privados (Anti-SSRF).</p>
+                </div>
+            </form>
         </div>
     </div>
 </div>
+
+<script>
+function xmlUploader() {
+    return {
+        dragging: false,
+        files: [],
+        handleDrop(e) {
+            this.dragging = false;
+            this.addFiles(e.dataTransfer.files);
+        },
+        handleFiles(e) {
+            this.addFiles(e.target.files);
+        },
+        addFiles(list) {
+            for (let i = 0; i < list.length; i++) {
+                const n = list[i].name.toLowerCase();
+                if (n.endsWith('.xml') || n.endsWith('.zip')) this.files.push(list[i]);
+            }
+            this.syncInput();
+        },
+        removeFile(idx) {
+            this.files.splice(idx, 1);
+            this.syncInput();
+        },
+        syncInput() {
+            const dt = new DataTransfer();
+            this.files.forEach(f => dt.items.add(f));
+            const input = document.querySelector('input[name="arquivos_xml"]');
+            if (input) input.files = dt.files;
+        }
+    }
+}
+</script>
 {% endblock %}

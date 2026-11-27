@@ -1,41 +1,43 @@
 """
 Serviços de comunicação com a SEFAZ — DistribuicaoDFe e Manifestação do Destinatário.
 
-Fluxo:
-  1. Converte PFX → PEM temporário (via cryptography)
-  2. Monta SOAP XML conforme layout do Ambiente Nacional
-  3. Envia via requests com mTLS (certificado do cliente)
-  4. Parseia retorno, descompacta GZip, salva documentos no banco
+Resiliência e Multi-Tenancy:
+  - Certificado PFX lido do banco criptografado (AES-256) ou fallback de caminho em disco
+  - XML parsing seguro via defusedxml (fiscal.parsers)
+  - Retry com backoff exponencial + jitter em falhas de rede/timeout
+  - Proteção automática contra Consumo Indevido (cStat 656 -> cooldown de 65 min)
+  - Isolamento estrito por Organização em eventos, CC-es e documentos
 """
 
-import os
-import re
-import gzip
 import base64
+import contextlib
+import gzip
 import hashlib
 import logging
+import os
+import random
 import tempfile
-import contextlib
+import time
 import xml.etree.ElementTree as ET
-from io import BytesIO
-from datetime import datetime, timedelta
-from decimal import Decimal
-import pytz
+from datetime import timedelta
+from xml.sax.saxutils import escape
 
+import defusedxml.ElementTree as dET
+import pytz
 import requests
-from cryptography.hazmat.primitives.serialization import pkcs12, Encoding, PrivateFormat, NoEncryption
 from cryptography.hazmat.primitives import hashes as crypto_hashes
 from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, pkcs12
 from django.utils import timezone
+
+from core.encryption import decrypt_bytes
+from .parsers import parse_xml_documento, strip_namespaces
 
 logger = logging.getLogger('fiscal')
 
-# ===========================================================================
-# URLs dos Web Services SEFAZ — Ambiente Nacional
-# ===========================================================================
 SEFAZ_URLS = {
-    1: 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',  # Produção
-    2: 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',  # Homologação
+    1: 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',
+    2: 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',
 }
 
 SEFAZ_EVENTO_URLS = {
@@ -43,44 +45,75 @@ SEFAZ_EVENTO_URLS = {
     2: 'https://hom1.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx',
 }
 
-# Códigos de evento de manifestação
 EVENTO_CIENCIA = '210210'
 EVENTO_CONFIRMACAO = '210200'
 EVENTO_DESCONHECIMENTO = '210220'
 EVENTO_NAO_REALIZADA = '210240'
 
+DESCRICAO_EVENTO = {
+    EVENTO_CIENCIA: 'Ciencia da Operacao',
+    EVENTO_CONFIRMACAO: 'Confirmacao da Operacao',
+    EVENTO_DESCONHECIMENTO: 'Desconhecimento da Operacao',
+    EVENTO_NAO_REALIZADA: 'Operacao nao Realizada',
+}
 
-# ===========================================================================
-# Helpers: Certificado PFX → PEM
-# ===========================================================================
+STATUS_POR_EVENTO = {
+    EVENTO_CIENCIA: 'ciencia',
+    EVENTO_CONFIRMACAO: 'confirmada',
+    EVENTO_DESCONHECIMENTO: 'desconhecida',
+    EVENTO_NAO_REALIZADA: 'nao_realizada',
+}
+
+
+def obter_pfx_bytes(config) -> bytes:
+    """Retorna os bytes do certificado PFX a partir do banco criptografado ou caminho em disco."""
+    if getattr(config, 'certificado_pfx_criptografado', ''):
+        return decrypt_bytes(config.certificado_pfx_criptografado)
+
+    caminho = getattr(config, 'caminho_certificado', '') or ''
+    if caminho and os.path.exists(caminho):
+        with open(caminho, 'rb') as f:
+            return f.read()
+
+    raise FileNotFoundError('Certificado PFX não encontrado para esta configuração fiscal.')
+
+
 @contextlib.contextmanager
-def pfx_to_pem(caminho_pfx: str, senha: str):
+def pfx_to_pem(config_or_path, senha: str = ''):
     """
-    Context manager que converte um certificado PFX para PEM temporário.
-    O arquivo PEM é deletado automaticamente ao sair do contexto.
+    Context manager que converte um certificado PFX para PEM temporário seguro.
+    Aceita uma instância de ConfiguracaoFiscal ou (caminho_pfx, senha).
     """
-    if not os.path.exists(caminho_pfx):
-        raise FileNotFoundError(f'Certificado PFX não encontrado: {caminho_pfx}')
+    if isinstance(config_or_path, str):
+        if not os.path.exists(config_or_path):
+            raise FileNotFoundError(f'Certificado PFX não encontrado: {config_or_path}')
+        with open(config_or_path, 'rb') as f:
+            pfx_data = f.read()
+        senha_efetiva = senha
+    else:
+        pfx_data = obter_pfx_bytes(config_or_path)
+        senha_efetiva = senha or getattr(config_or_path, 'senha_certificado', '') or ''
 
-    with open(caminho_pfx, 'rb') as f:
-        pfx_data = f.read()
-
-    private_key, certificate, chain = pkcs12.load_key_and_certificates(
-        pfx_data,
-        senha.encode('utf-8') if isinstance(senha, str) else senha
-    )
+    senha_bytes = senha_efetiva.encode('utf-8') if isinstance(senha_efetiva, str) else senha_efetiva
+    private_key, certificate, chain = pkcs12.load_key_and_certificates(pfx_data, senha_bytes)
 
     if not private_key or not certificate:
         raise ValueError('Certificado PFX inválido ou sem chave privada')
 
     fd, temp_pem = tempfile.mkstemp(suffix='.pem')
     try:
+        try:
+            os.chmod(temp_pem, 0o600)
+        except Exception:
+            pass
         with os.fdopen(fd, 'wb') as f:
-            f.write(private_key.private_bytes(
-                encoding=Encoding.PEM,
-                format=PrivateFormat.PKCS8,
-                encryption_algorithm=NoEncryption()
-            ))
+            f.write(
+                private_key.private_bytes(
+                    encoding=Encoding.PEM,
+                    format=PrivateFormat.PKCS8,
+                    encryption_algorithm=NoEncryption(),
+                )
+            )
             f.write(certificate.public_bytes(Encoding.PEM))
             if chain:
                 for ca in chain:
@@ -92,22 +125,8 @@ def pfx_to_pem(caminho_pfx: str, senha: str):
             os.remove(temp_pem)
 
 
-# ===========================================================================
-# Helpers: XML
-# ===========================================================================
-def strip_namespaces(xml_bytes):
-    """Remove namespaces do XML para facilitar xpath."""
-    it = ET.iterparse(BytesIO(xml_bytes) if isinstance(xml_bytes, bytes) else BytesIO(xml_bytes.encode()))
-    for _, el in it:
-        _, _, el.tag = el.tag.rpartition('}')
-    return it.root
-
-
 def _assinar_evento_nfe(evento_xml_str: str, pfx_data: bytes, senha) -> str:
-    """
-    Assina digitalmente um XML de evento NFe com XMLDSig RSA-SHA1 + C14N.
-    Recebe a string <evento>...</evento> e retorna com <Signature> inserido.
-    """
+    """Assina digitalmente um XML de evento NF-e com XMLDSig RSA-SHA1 + C14N."""
     NFE_NS = 'http://www.portalfiscal.inf.br/nfe'
     DSIG_NS = 'http://www.w3.org/2000/09/xmldsig#'
 
@@ -117,11 +136,13 @@ def _assinar_evento_nfe(evento_xml_str: str, pfx_data: bytes, senha) -> str:
 
     ET.register_namespace('', NFE_NS)
     ET.register_namespace('ds', DSIG_NS)
-    evento_root = ET.fromstring(evento_xml_str)
+    evento_root = dET.fromstring(evento_xml_str)
     inf_evento = evento_root.find(f'{{{NFE_NS}}}infEvento')
     if inf_evento is None:
         raise ValueError('Elemento <infEvento> não encontrado no XML do evento')
     inf_id = inf_evento.get('Id', '')
+    if not inf_id:
+        raise ValueError('Atributo Id de <infEvento> não encontrado')
 
     inf_str = ET.tostring(inf_evento, encoding='unicode', short_empty_elements=False)
     if f'xmlns="{NFE_NS}"' not in inf_str and 'xmlns=' not in inf_str:
@@ -129,11 +150,8 @@ def _assinar_evento_nfe(evento_xml_str: str, pfx_data: bytes, senha) -> str:
 
     canonical_inf = ET.canonicalize(inf_str, with_comments=False)
     digest_b64 = base64.b64encode(
-        hashlib.sha1(canonical_inf.encode('utf-8')).digest()
+        hashlib.sha1(canonical_inf.encode('utf-8'), usedforsecurity=False).digest()
     ).decode()
-
-    if not inf_id:
-        raise ValueError('Atributo Id de <infEvento> não encontrado')
 
     signed_info_xml = (
         f'<SignedInfo xmlns="{DSIG_NS}">'
@@ -156,7 +174,6 @@ def _assinar_evento_nfe(evento_xml_str: str, pfx_data: bytes, senha) -> str:
     )
 
     canonical_si = ET.canonicalize(signed_info_xml, with_comments=False)
-
     sig_bytes = private_key.sign(
         canonical_si.encode('utf-8'),
         asym_padding.PKCS1v15(),
@@ -183,11 +200,7 @@ def _assinar_evento_nfe(evento_xml_str: str, pfx_data: bytes, senha) -> str:
     return evento_xml_str[:idx] + signature_xml + '</evento>'
 
 
-# ===========================================================================
-# 1. Consulta DistribuicaoDFe (busca novos documentos)
-# ===========================================================================
 def montar_soap_dist_dfe(cnpj: str, uf_codigo: str, ult_nsu: str, ambiente: int) -> str:
-    """Monta o envelope SOAP 1.2 para NFeDistribuicaoDFe — consulta por último NSU."""
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
@@ -210,7 +223,6 @@ def montar_soap_dist_dfe(cnpj: str, uf_codigo: str, ult_nsu: str, ambiente: int)
 
 
 def montar_soap_consulta_chave(cnpj: str, uf_codigo: str, chave: str, ambiente: int) -> str:
-    """Monta o envelope SOAP para consulta por chave de acesso específica."""
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
@@ -232,8 +244,17 @@ def montar_soap_consulta_chave(cnpj: str, uf_codigo: str, chave: str, ambiente: 
 </soap12:Envelope>'''
 
 
-def enviar_soap_sefaz(soap_xml: str, url: str, cert_path: str, timeout: int = 60, soapaction: str = '', soap_version: int = 12):
-    """Envia requisição SOAP para a SEFAZ com certificado mTLS."""
+def enviar_soap_sefaz(
+    soap_xml: str,
+    url: str,
+    cert_path: str,
+    timeout=(10, 45),
+    soapaction: str = '',
+    soap_version: int = 12,
+    max_retries: int = 3,
+    retry_delay: float = 1.5,
+):
+    """Envia requisição SOAP com mTLS, timeouts obrigatórios e backoff exponencial com jitter."""
     if soap_version == 11:
         headers = {
             'Content-Type': 'text/xml; charset=utf-8',
@@ -244,263 +265,256 @@ def enviar_soap_sefaz(soap_xml: str, url: str, cert_path: str, timeout: int = 60
         if soapaction:
             content_type += f'; action="{soapaction}"'
         headers = {'Content-Type': content_type}
-    response = requests.post(
-        url,
-        data=soap_xml.encode('utf-8'),
-        headers=headers,
-        cert=cert_path,
-        timeout=timeout,
-        verify=True
-    )
-    if not response.ok:
-        logger.error(f'SEFAZ HTTP {response.status_code} ({url}): {response.text[:3000]}')
-        response.raise_for_status()
-    return response.content
+
+    for tentativa in range(1, max_retries + 1):
+        try:
+            response = requests.post(
+                url,
+                data=soap_xml.encode('utf-8'),
+                headers=headers,
+                cert=cert_path,
+                timeout=timeout,
+                verify=True,
+            )
+            if not response.ok:
+                logger.error(f'SEFAZ HTTP {response.status_code} ({url}): {response.text[:1500]}')
+                response.raise_for_status()
+            return response.content
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if tentativa >= max_retries:
+                logger.error(f'Falha SEFAZ após {max_retries} tentativas ({url}): {exc}')
+                raise
+            espera = retry_delay * (2 ** (tentativa - 1)) + random.uniform(0.0, 0.5)
+            logger.warning(f'Retry SEFAZ {tentativa}/{max_retries} em {espera:.2f}s ({url}): {exc}')
+            time.sleep(espera)
 
 
-def consultar_dfe(config):
-    """
-    Consulta a SEFAZ por novos documentos (DistribuicaoDFe).
-    Retorna (xml_response_bytes, sucesso: bool).
-    """
+def _herdar_papel_cce(organizacao_id: int, chave_original: str, fallback_papel: str) -> str:
+    """Determina o papel_empresa de uma CC-e estritamente dentro da mesma Organização."""
+    from .models import DocumentoFiscalEntrada
+
+    if chave_original and organizacao_id:
+        doc_orig = (
+            DocumentoFiscalEntrada.objects.filter(
+                organizacao_id=organizacao_id,
+                chave_acesso=chave_original,
+            )
+            .values_list('papel_empresa', flat=True)
+            .first()
+        )
+        if doc_orig:
+            return doc_orig
+
+    if chave_original and len(chave_original) >= 22:
+        modelo = chave_original[20:22]
+        if modelo == '57':
+            return 'emitente'
+        if modelo == '55':
+            return 'transportador'
+
+    return fallback_papel or 'destinatario'
+
+
+def consultar_dfe(config, correlation_id: str = ''):
+    """Consulta a SEFAZ (DistribuicaoDFe) para uma ConfiguracaoFiscal."""
     from .models import LogConsultaSefaz
+
+    if config.bloqueado_ate and config.bloqueado_ate > timezone.now():
+        msg = f'Aguardando cooldown (cStat 656) até {config.bloqueado_ate:%d/%m %H:%M}.'
+        LogConsultaSefaz.objects.create(
+            organizacao=config.organizacao,
+            configuracao=config,
+            tipo_consulta='dfe',
+            correlation_id=correlation_id,
+            nsu_inicial=config.ult_nsu,
+            codigo_retorno='656',
+            mensagem_retorno=msg,
+            sucesso=False,
+        )
+        return None, False
 
     url = SEFAZ_URLS.get(config.ambiente)
     soap = montar_soap_dist_dfe(config.cnpj, config.uf_codigo, config.ult_nsu, config.ambiente)
-    log = LogConsultaSefaz(nsu_inicial=config.ult_nsu)
+    log = LogConsultaSefaz(
+        organizacao=config.organizacao,
+        configuracao=config,
+        tipo_consulta='dfe',
+        correlation_id=correlation_id,
+        nsu_inicial=config.ult_nsu,
+    )
 
     try:
-        with pfx_to_pem(config.caminho_certificado, config.senha_certificado) as cert:
+        with pfx_to_pem(config) as cert:
             xml_response = enviar_soap_sefaz(soap, url, cert)
-
         log.sucesso = True
         log.save()
         return xml_response, True
-
-    except FileNotFoundError as e:
-        log.mensagem_retorno = f'Certificado não encontrado: {e}'
+    except FileNotFoundError as exc:
+        log.mensagem_retorno = f'Certificado não encontrado: {exc}'
         log.save()
-        logger.error(f'Certificado não encontrado: {e}')
+        logger.error(f'[{correlation_id}] Certificado não encontrado ({config.cnpj}): {exc}')
         return None, False
-
-    except requests.exceptions.RequestException as e:
-        log.mensagem_retorno = f'Erro de comunicação: {e}'
+    except requests.exceptions.RequestException as exc:
+        log.mensagem_retorno = f'Erro de comunicação: {exc}'
         log.save()
-        logger.error(f'Erro de comunicação SEFAZ: {e}')
+        logger.error(f'[{correlation_id}] Erro de comunicação SEFAZ ({config.cnpj}): {exc}')
         return None, False
-
-    except Exception as e:
-        log.mensagem_retorno = f'Erro inesperado: {e}'
+    except Exception as exc:
+        log.mensagem_retorno = f'Erro inesperado: {exc}'
         log.save()
-        logger.error(f'Erro inesperado na consulta SEFAZ: {e}')
+        logger.error(f'[{correlation_id}] Erro inesperado SEFAZ ({config.cnpj}): {exc}', exc_info=True)
         return None, False
 
 
-def processar_retorno_dfe(xml_response: bytes, config):
-    """
-    Parseia o retorno da SEFAZ, descompacta os documentos e salva no banco.
-    Retorna quantidade de documentos processados.
-    """
+def processar_retorno_dfe(xml_response: bytes, config, correlation_id: str = ''):
+    """Processa lote retornado por `DistribuicaoDFe` com isolamento por Organização."""
+    from .accounting_export import salvar_xml_organizado
     from .models import DocumentoFiscalEntrada, LogConsultaSefaz
 
     root = strip_namespaces(xml_response)
-
-    ret = root.find('.//retDistDFeInt')
-    if ret is None:
-        ret = root
+    ret = root.find('.//retDistDFeInt') or root
 
     cStat = (ret.findtext('.//cStat') or '').strip()
     xMotivo = (ret.findtext('.//xMotivo') or '').strip()
     ult_nsu_ret = (ret.findtext('.//ultNSU') or '').strip()
     max_nsu_ret = (ret.findtext('.//maxNSU') or '').strip()
 
-    log = LogConsultaSefaz.objects.filter(nsu_inicial=config.ult_nsu).order_by('-data_consulta').first()
+    log = (
+        LogConsultaSefaz.objects.filter(configuracao=config, tipo_consulta='dfe')
+        .order_by('-data_consulta')
+        .first()
+    )
     if log:
         log.codigo_retorno = cStat
         log.mensagem_retorno = xMotivo
         log.max_nsu = max_nsu_ret
+        log.nsu_final = ult_nsu_ret
+
+    # 656 = Consumo Indevido -> aplicar cooldown obrigatório de 65 minutos
+    if cStat == '656':
+        import re as _re
+        config.bloqueado_ate = timezone.now() + timedelta(minutes=65)
+        update_fields = ['bloqueado_ate', 'ultima_consulta']
+        tem_docs_dfe = DocumentoFiscalEntrada.objects.filter(configuracao=config).exclude(tipo_documento='nfse').exists()
+        nsu_atual_int = int(_re.sub(r'\D', '', config.ult_nsu or '0') or 0)
+        if ult_nsu_ret and (tem_docs_dfe or nsu_atual_int > 0):
+            config.ult_nsu = ult_nsu_ret
+            update_fields.append('ult_nsu')
+        config.ultima_consulta = timezone.now()
+        config.save(update_fields=update_fields)
+        if log:
+            log.sucesso = False
+            log.save()
+        logger.warning(f'[{correlation_id}] cStat 656 para CNPJ {config.cnpj}. Cooldown aplicado até {config.bloqueado_ate}.')
+        return 0
 
     if cStat not in ('138',):
-        logger.info(f'SEFAZ retornou cStat={cStat}: {xMotivo}')
+        logger.info(f'[{correlation_id}] SEFAZ cStat={cStat} ({config.cnpj}): {xMotivo}')
         if log:
-            log.nsu_final = ult_nsu_ret
             log.save()
         if ult_nsu_ret and cStat == '137':
             config.ult_nsu = ult_nsu_ret
             config.ultima_consulta = timezone.now()
-            config.save(update_fields=['ult_nsu', 'ultima_consulta'])
+            config.bloqueado_ate = None
+            config.save(update_fields=['ult_nsu', 'ultima_consulta', 'bloqueado_ate'])
         return 0
 
-    docs_criados = 0
     lote = ret.find('.//loteDistDFeInt')
     if lote is None:
         if log:
             log.save()
         return 0
 
-    for doc_zip in lote.findall('docZip'):
-        nsu = doc_zip.get('NSU', '').strip()
-        schema = doc_zip.get('schema', '').strip()
+    docs_criados = 0
 
+    for doc_zip in lote.findall('docZip'):
+        nsu = (doc_zip.get('NSU') or '').strip()
+        schema = (doc_zip.get('schema') or '').strip()
         if not doc_zip.text:
             continue
 
         try:
             raw_xml = gzip.decompress(base64.b64decode(doc_zip.text))
-            doc_root = strip_namespaces(raw_xml)
-
-            # Determinar tipo de documento pelo schema
-            tipo_doc = 'resumo'
-            if 'procNFe' in schema or 'nfeProc' in schema:
-                tipo_doc = 'nfe'
-            elif 'procCTe' in schema or 'cteProc' in schema:
-                tipo_doc = 'cte'
-            elif 'procMDFe' in schema or 'mdfeProc' in schema:
-                tipo_doc = 'mdfe'
-            elif 'resNFe' in schema:
-                tipo_doc = 'resumo'
-            elif 'resEvento' in schema or 'procEventoNFe' in schema:
-                tipo_doc = 'evento'
-
-            chave = ''
-            cnpj_emi = ''
-            nome_emi = ''
-            valor = None
-            numero_nf = ''
-            serie = ''
-            data_emissao = None
-            nat_op = ''
-            situacao = 'autorizada'
-
-            if tipo_doc in ('nfe', 'cte', 'mdfe'):
-                chave = doc_root.findtext('.//chNFe') or doc_root.findtext('.//chCTe') or doc_root.findtext('.//chMDFe') or ''
-                cnpj_emi = doc_root.findtext('.//emit/CNPJ') or ''
-                nome_emi = doc_root.findtext('.//emit/xNome') or ''
-                valor_str = doc_root.findtext('.//vNF') or doc_root.findtext('.//vTPrest') or doc_root.findtext('.//vCarga') or ''
-                numero_nf = doc_root.findtext('.//nNF') or doc_root.findtext('.//nCT') or doc_root.findtext('.//nMDF') or ''
-                serie = doc_root.findtext('.//serie') or ''
-                nat_op = doc_root.findtext('.//natOp') or ''
-                data_str = doc_root.findtext('.//dhEmi') or doc_root.findtext('.//dhRecbto') or ''
-
-                if valor_str:
-                    try:
-                        valor = Decimal(valor_str)
-                    except Exception:
-                        valor = None
-                if data_str:
-                    try:
-                        data_emissao = timezone.make_aware(datetime.fromisoformat(data_str.replace('T', ' ')[:19]))
-                    except Exception:
-                        data_emissao = None
-
-                cStat_prot = doc_root.findtext('.//cStat')
-                if cStat_prot in ('101', '135', '151', '155'):
-                    situacao = 'cancelada'
-
-            elif tipo_doc == 'resumo':
-                chave = doc_root.findtext('.//chNFe') or ''
-                cnpj_emi = doc_root.findtext('.//CNPJ') or ''
-                nome_emi = doc_root.findtext('.//xNome') or ''
-                valor_str = doc_root.findtext('.//vNF') or ''
-                data_str = doc_root.findtext('.//dhEmi') or ''
-                numero_nf = doc_root.findtext('.//nNF') or ''
-                serie = doc_root.findtext('.//serie') or ''
-                nat_op = doc_root.findtext('.//xNome') or ''
-
-                cSitNFe = doc_root.findtext('.//cSitNFe') or ''
-                if cSitNFe == '2':
-                    situacao = 'denegada'
-                elif cSitNFe == '3':
-                    situacao = 'cancelada'
-
-                if valor_str:
-                    try:
-                        valor = Decimal(valor_str)
-                    except Exception:
-                        valor = None
-                if data_str:
-                    try:
-                        data_emissao = timezone.make_aware(datetime.fromisoformat(data_str.replace('T', ' ')[:19]))
-                    except Exception:
-                        data_emissao = None
-
-            elif tipo_doc == 'evento':
-                chave = doc_root.findtext('.//chNFe') or ''
-                if chave:
-                    tp_evento = doc_root.findtext('.//tpEvento') or ''
-                    if tp_evento in ('110111',):  # Cancelamento
-                        DocumentoFiscalEntrada.objects.filter(
-                            chave_acesso=chave
-                        ).update(situacao='cancelada')
-                    elif tp_evento == '110110':  # CC-e
-                        x_correcao = doc_root.findtext('.//xCorrecao') or ''
-                        dh_evento = doc_root.findtext('.//dhEvento') or ''
-                        data_cce = None
-                        if dh_evento:
-                            try:
-                                data_cce = datetime.fromisoformat(dh_evento.replace('T', ' ')[:19])
-                            except Exception:
-                                pass
-                        seq = doc_root.findtext('.//nSeqEvento') or '1'
-                        chave_cce = f'{chave}CCe{seq.zfill(2)}'
-                        papel_cce = _herdar_papel_cce(chave, doc_root, config.cnpj)
-                        DocumentoFiscalEntrada.objects.update_or_create(
-                            chave_acesso=chave_cce,
-                            defaults={
-                                'nsu': nsu,
-                                'tipo_documento': 'cce',
-                                'papel_empresa': papel_cce,
-                                'emitente_cnpj': doc_root.findtext('.//CNPJ') or '',
-                                'emitente_nome': '',
-                                'data_emissao': data_cce,
-                                'chave_referencia': chave,
-                                'texto_correcao': x_correcao,
-                                'schema_tipo': schema,
-                                'xml_completo': raw_xml.decode('utf-8', errors='ignore'),
-                                'origem': 'cce',
-                            }
-                        )
-                        docs_criados += 1
+            dados, erro = parse_xml_documento(raw_xml, config.cnpj, schema_hint=schema)
+            if erro or not dados:
+                logger.warning(f'[{correlation_id}] Falha ao parsear doc NSU {nsu}: {erro}')
                 continue
 
-            if not chave or len(chave) < 44:
+            acao_evento = dados.get('acao_evento')
+            if acao_evento == 'cancelamento':
+                chave_ref = dados.get('chave_referencia', '')
+                if chave_ref:
+                    DocumentoFiscalEntrada.objects.filter(
+                        organizacao=config.organizacao,
+                        chave_acesso=chave_ref,
+                    ).update(situacao='cancelada')
                 continue
 
-            papel = _detectar_papel_empresa(doc_root, config.cnpj)
+            if acao_evento == 'outro_evento':
+                continue
+
+            chave = dados.get('chave_acesso', '')
+            if not chave or (acao_evento != 'cce' and len(chave) < 20):
+                continue
 
             defaults = {
+                'configuracao': config,
                 'nsu': nsu,
-                'tipo_documento': tipo_doc if tipo_doc != 'resumo' else 'nfe',
-                'emitente_cnpj': cnpj_emi,
-                'emitente_nome': nome_emi,
-                'numero_nf': numero_nf,
-                'serie': serie,
-                'data_emissao': data_emissao,
-                'valor_total': valor,
-                'natureza_operacao': nat_op[:255] if nat_op else '',
-                'situacao': situacao,
+                'tipo_documento': dados['tipo_documento'],
+                'emitente_cnpj': dados.get('emitente_cnpj', ''),
+                'emitente_nome': dados.get('emitente_nome', ''),
+                'emitente_ie': dados.get('emitente_ie', ''),
+                'destinatario_cnpj': dados.get('destinatario_cnpj', ''),
+                'destinatario_nome': dados.get('destinatario_nome', ''),
+                'numero_nf': dados.get('numero_nf', ''),
+                'serie': dados.get('serie', ''),
+                'data_emissao': dados.get('data_emissao'),
+                'valor_total': dados.get('valor_total'),
+                'natureza_operacao': dados.get('natureza_operacao', '')[:255],
+                'situacao': dados.get('situacao', 'autorizada'),
+                'protocolo_autorizacao': dados.get('protocolo_autorizacao', ''),
+                'modal_transporte': dados.get('modal_transporte', ''),
+                'uf_origem': dados.get('uf_origem', ''),
+                'municipio_origem': dados.get('municipio_origem', ''),
+                'uf_destino': dados.get('uf_destino', ''),
+                'municipio_destino': dados.get('municipio_destino', ''),
                 'schema_tipo': schema,
-                'origem': 'sefaz',
+                'chave_referencia': dados.get('chave_referencia', ''),
+                'texto_correcao': dados.get('texto_correcao', ''),
+                'origem': 'cce' if acao_evento == 'cce' else 'sefaz',
             }
 
-            if tipo_doc in ('nfe', 'cte', 'mdfe'):
-                defaults['papel_empresa'] = papel
-                defaults['xml_completo'] = raw_xml.decode('utf-8', errors='ignore')
-            else:
-                existing = DocumentoFiscalEntrada.objects.filter(chave_acesso=chave).first()
+            if acao_evento == 'cce':
+                defaults['papel_empresa'] = _herdar_papel_cce(
+                    config.organizacao_id,
+                    dados.get('chave_referencia', ''),
+                    dados.get('papel_empresa', 'destinatario'),
+                )
+                defaults['xml_completo'] = dados.get('xml_completo', '')
+            elif dados.get('is_resumo'):
+                existing = DocumentoFiscalEntrada.objects.filter(
+                    organizacao=config.organizacao,
+                    chave_acesso=chave,
+                ).first()
                 if not existing:
-                    defaults['papel_empresa'] = papel
-                defaults['xml_resumo'] = raw_xml.decode('utf-8', errors='ignore')
+                    defaults['papel_empresa'] = dados.get('papel_empresa', 'destinatario')
+                defaults['xml_resumo'] = dados.get('xml_resumo', '')
+            else:
+                defaults['papel_empresa'] = dados.get('papel_empresa', 'destinatario')
+                defaults['xml_completo'] = dados.get('xml_completo', '')
 
             obj, created = DocumentoFiscalEntrada.objects.update_or_create(
+                organizacao=config.organizacao,
                 chave_acesso=chave,
                 defaults=defaults,
             )
+            if obj.xml_completo:
+                salvar_xml_organizado(obj)
             if created:
                 docs_criados += 1
 
-        except Exception as e:
-            logger.error(f'Erro ao processar doc NSU {nsu}: {e}', exc_info=True)
+        except Exception as exc:
+            logger.error(f'[{correlation_id}] Erro ao processar doc NSU {nsu}: {exc}', exc_info=True)
             continue
 
     if ult_nsu_ret:
@@ -508,7 +522,8 @@ def processar_retorno_dfe(xml_response: bytes, config):
     if max_nsu_ret:
         config.max_nsu = max_nsu_ret
     config.ultima_consulta = timezone.now()
-    config.save(update_fields=['ult_nsu', 'max_nsu', 'ultima_consulta'])
+    config.bloqueado_ate = None
+    config.save(update_fields=['ult_nsu', 'max_nsu', 'ultima_consulta', 'bloqueado_ate'])
 
     if log:
         log.nsu_final = ult_nsu_ret
@@ -516,26 +531,8 @@ def processar_retorno_dfe(xml_response: bytes, config):
         log.sucesso = True
         log.save()
 
-    logger.info(f'DistribuicaoDFe: {docs_criados} novos documentos (NSU: {config.ult_nsu})')
+    logger.info(f'[{correlation_id}] DistribuicaoDFe ({config.cnpj}): {docs_criados} novos docs (NSU: {config.ult_nsu})')
     return docs_criados
-
-
-# ===========================================================================
-# 2. Manifestação do Destinatário
-# ===========================================================================
-DESCRICAO_EVENTO = {
-    EVENTO_CIENCIA: 'Ciencia da Operacao',
-    EVENTO_CONFIRMACAO: 'Confirmacao da Operacao',
-    EVENTO_DESCONHECIMENTO: 'Desconhecimento da Operacao',
-    EVENTO_NAO_REALIZADA: 'Operacao nao Realizada',
-}
-
-STATUS_POR_EVENTO = {
-    EVENTO_CIENCIA: 'ciencia',
-    EVENTO_CONFIRMACAO: 'confirmada',
-    EVENTO_DESCONHECIMENTO: 'desconhecida',
-    EVENTO_NAO_REALIZADA: 'nao_realizada',
-}
 
 
 def montar_soap_evento_manifestacao(
@@ -548,21 +545,23 @@ def montar_soap_evento_manifestacao(
     pfx_data: bytes = None,
     senha: str = '',
 ) -> str:
-    """Monta e assina o envelope SOAP para o evento de manifestação do destinatário."""
     NFE_NS = 'http://www.portalfiscal.inf.br/nfe'
-    orgao = '91'  # Ambiente Nacional
+    orgao = '91'
     ver_evento = '1.00'
     desc_evento = DESCRICAO_EVENTO.get(tipo_evento, '')
 
     tz_br = pytz.timezone('America/Sao_Paulo')
     dt_evento = timezone.now().astimezone(tz_br) - timedelta(minutes=2)
     dh_evento = dt_evento.strftime('%Y-%m-%dT%H:%M:%S') + dt_evento.strftime('%z')[:3] + ':' + dt_evento.strftime('%z')[3:]
-
     id_evento = f'ID{tipo_evento}{chave_acesso}{str(sequencia).zfill(2)}'
 
+    just_limpa = ' '.join((justificativa or '').split())[:255]
     det_evento_inner = f'<descEvento>{desc_evento}</descEvento>'
-    if tipo_evento in (EVENTO_NAO_REALIZADA, EVENTO_DESCONHECIMENTO) and justificativa:
-        det_evento_inner += f'<xJust>{justificativa[:255]}</xJust>'
+    if tipo_evento == EVENTO_NAO_REALIZADA:
+        if just_limpa:
+            det_evento_inner += f'<xJust>{escape(just_limpa)}</xJust>'
+    elif tipo_evento == EVENTO_DESCONHECIMENTO and len(just_limpa) >= 15:
+        det_evento_inner += f'<xJust>{escape(just_limpa)}</xJust>'
 
     evento_xml = (
         f'<evento xmlns="{NFE_NS}" versao="{ver_evento}">'
@@ -580,12 +579,8 @@ def montar_soap_evento_manifestacao(
         '</evento>'
     )
 
-    if pfx_data and senha:
-        try:
-            evento_xml = _assinar_evento_nfe(evento_xml, pfx_data, senha)
-        except Exception as e:
-            logger.error(f'Erro ao assinar evento NFe: {e}', exc_info=True)
-            raise
+    if pfx_data is not None:
+        evento_xml = _assinar_evento_nfe(evento_xml, pfx_data, senha)
 
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
@@ -605,18 +600,15 @@ def montar_soap_evento_manifestacao(
     )
 
 
-def enviar_manifestacao(config, documento, tipo_evento: str, justificativa: str = ''):
-    """
-    Envia evento de manifestação para a SEFAZ e atualiza o documento.
-    Retorna (sucesso: bool, mensagem: str).
-    """
-    url = SEFAZ_EVENTO_URLS.get(config.ambiente)
+def enviar_manifestacao(config, documento, tipo_evento: str, justificativa: str = '', correlation_id: str = ''):
+    """Envia manifestação do destinatário para a SEFAZ e atualiza o documento."""
+    from .models import LogConsultaSefaz
 
+    url = SEFAZ_EVENTO_URLS.get(config.ambiente)
     try:
-        with open(config.caminho_certificado, 'rb') as f:
-            pfx_data = f.read()
+        pfx_data = obter_pfx_bytes(config)
     except FileNotFoundError:
-        return False, f'Certificado não encontrado: {config.caminho_certificado}'
+        return False, 'Certificado PFX não encontrado para esta empresa.'
 
     soap = montar_soap_evento_manifestacao(
         cnpj=config.cnpj,
@@ -630,34 +622,43 @@ def enviar_manifestacao(config, documento, tipo_evento: str, justificativa: str 
 
     try:
         soapaction = 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEventoNF'
-        with pfx_to_pem(config.caminho_certificado, config.senha_certificado) as cert:
+        with pfx_to_pem(config) as cert:
             xml_response = enviar_soap_sefaz(soap, url, cert, soap_version=12, soapaction=soapaction)
 
         root = strip_namespaces(xml_response)
-
         inf_evento = root.find('.//infEvento')
         if inf_evento is not None:
-            cStat = inf_evento.find('cStat').text if inf_evento.find('cStat') is not None else ''
-            xMotivo = inf_evento.find('xMotivo').text if inf_evento.find('xMotivo') is not None else ''
+            cStat = inf_evento.findtext('cStat') or ''
+            xMotivo = inf_evento.findtext('xMotivo') or ''
         else:
             cStat = root.findtext('.//cStat') or ''
             xMotivo = root.findtext('.//xMotivo') or ''
 
-        if cStat in ('135', '136', '573'):
+        sucesso = cStat in ('135', '136', '573')
+        LogConsultaSefaz.objects.create(
+            organizacao=config.organizacao,
+            configuracao=config,
+            tipo_consulta='manifestacao',
+            correlation_id=correlation_id,
+            codigo_retorno=cStat,
+            mensagem_retorno=xMotivo,
+            documentos_encontrados=1 if sucesso else 0,
+            sucesso=sucesso,
+        )
+
+        if sucesso:
             novo_status = STATUS_POR_EVENTO.get(tipo_evento, documento.status_manifestacao)
             documento.status_manifestacao = novo_status
             documento.data_manifestacao = timezone.now()
             if justificativa:
                 documento.justificativa = justificativa
             documento.save(update_fields=['status_manifestacao', 'data_manifestacao', 'justificativa'])
-            logger.info(f'Manifestação {tipo_evento} enviada: {cStat} - {xMotivo}')
             return True, f'{xMotivo} (cStat: {cStat})'
-        else:
-            logger.warning(f'Manifestação rejeitada: {cStat} - {xMotivo}')
-            return False, f'{xMotivo} (cStat: {cStat})'
 
-    except requests.HTTPError as e:
-        resp = e.response
+        return False, f'{xMotivo} (cStat: {cStat})'
+
+    except requests.HTTPError as exc:
+        resp = exc.response
         body = resp.content if resp is not None else b''
         if body:
             try:
@@ -666,26 +667,26 @@ def enviar_manifestacao(config, documento, tipo_evento: str, justificativa: str 
                 xMotivo = err_root.findtext('.//xMotivo') or ''
                 if cStat and xMotivo:
                     return False, f'{xMotivo} (cStat: {cStat})'
+                fault_text = err_root.findtext('.//Text') or err_root.findtext('.//Reason') or ''
+                if fault_text:
+                    return False, f'SEFAZ rejeitou: {fault_text[:200]}'
             except Exception:
                 pass
         status_code = resp.status_code if resp is not None else '???'
-        logger.error(f'SEFAZ HTTP {status_code} ao enviar manifestação', exc_info=True)
-        return False, f'SEFAZ HTTP {status_code}: verifique os logs'
-    except Exception as e:
-        logger.error(f'Erro ao enviar manifestação: {e}', exc_info=True)
-        return False, str(e)
+        logger.error(f'[{correlation_id}] SEFAZ HTTP {status_code} ao manifestar', exc_info=True)
+        return False, f'SEFAZ HTTP {status_code}: verifique os logs.'
+    except Exception as exc:
+        logger.error(f'[{correlation_id}] Erro ao enviar manifestação: {exc}', exc_info=True)
+        return False, str(exc)
 
 
 def download_nfe_completa(config, chave_acesso: str):
-    """
-    Baixa o XML completo de uma NFe via DistribuicaoDFe (consulta por chave).
-    Requer que a Ciência da Operação já tenha sido registrada.
-    """
+    """Baixa o XML completo via DistribuicaoDFe (consulta por chave)."""
     url = SEFAZ_URLS.get(config.ambiente)
     soap = montar_soap_consulta_chave(config.cnpj, config.uf_codigo, chave_acesso, config.ambiente)
 
     try:
-        with pfx_to_pem(config.caminho_certificado, config.senha_certificado) as cert:
+        with pfx_to_pem(config) as cert:
             xml_response = enviar_soap_sefaz(soap, url, cert)
 
         root = strip_namespaces(xml_response)
@@ -696,201 +697,18 @@ def download_nfe_completa(config, chave_acesso: str):
             return None, f'{xMotivo} (cStat: {cStat})'
 
         lote = root.find('.//loteDistDFeInt')
-        if lote:
+        if lote is not None:
             for doc_zip in lote.findall('docZip'):
                 if doc_zip.text:
                     raw_xml = gzip.decompress(base64.b64decode(doc_zip.text))
                     return raw_xml, 'XML baixado com sucesso'
 
         return None, 'Nenhum documento no retorno'
-
-    except Exception as e:
-        logger.error(f'Erro ao baixar NFe {chave_acesso}: {e}', exc_info=True)
-        return None, str(e)
-
-
-# ===========================================================================
-# 3. Auto-detecção do papel da empresa no documento
-# ===========================================================================
-def _herdar_papel_cce(chave_original: str, doc_root, cnpj_empresa: str) -> str:
-    """
-    Determina o papel_empresa para uma CC-e (Carta de Correção).
-    1) Herda do documento original no banco.
-    2) Fallback: analisa o modelo fiscal pela chave (pos 20-21: 55=NFe, 57=CTe).
-    3) Último recurso: detecta pelo XML.
-    """
-    from .models import DocumentoFiscalEntrada
-
-    if chave_original:
-        try:
-            doc_orig = DocumentoFiscalEntrada.objects.filter(
-                chave_acesso=chave_original
-            ).values_list('papel_empresa', flat=True).first()
-            if doc_orig:
-                return doc_orig
-        except Exception:
-            pass
-
-    if chave_original and len(chave_original) >= 22:
-        modelo = chave_original[20:22]
-        if modelo == '57':
-            return 'emitente'
-        elif modelo == '55':
-            return 'transportador'
-
-    return _detectar_papel_empresa(doc_root, cnpj_empresa)
+    except Exception as exc:
+        logger.error(f'Erro ao baixar NF-e {chave_acesso}: {exc}', exc_info=True)
+        return None, str(exc)
 
 
-def _detectar_papel_empresa(doc_root, cnpj_empresa: str) -> str:
-    """
-    Detecta o papel da empresa (dest, emit, transportador, terceiro) no XML.
-    Compara o CNPJ da empresa com os CNPJs presentes no documento.
-    """
-    cnpj = cnpj_empresa.replace('.', '').replace('/', '').replace('-', '')
-
-    # Emitente
-    cnpj_emit = (doc_root.findtext('.//emit/CNPJ') or '').strip()
-    if cnpj_emit == cnpj:
-        return 'emitente'
-
-    # Destinatário
-    cnpj_dest = (doc_root.findtext('.//dest/CNPJ') or '').strip()
-    if cnpj_dest == cnpj:
-        return 'destinatario'
-
-    # Transportador
-    cnpj_transp = (doc_root.findtext('.//transporta/CNPJ') or '').strip()
-    if cnpj_transp == cnpj:
-        return 'transportador'
-
-    # Tomador de serviço (CT-e)
-    cnpj_toma = (doc_root.findtext('.//toma/CNPJ') or
-                 doc_root.findtext('.//toma3/CNPJ') or
-                 doc_root.findtext('.//toma4/CNPJ') or '').strip()
-    if cnpj_toma == cnpj:
-        return 'destinatario'
-
-    # Remetente (CT-e)
-    cnpj_rem = (doc_root.findtext('.//rem/CNPJ') or '').strip()
-    if cnpj_rem == cnpj:
-        return 'terceiro'
-
-    # Expedidor / Recebedor (CT-e)
-    cnpj_exped = (doc_root.findtext('.//exped/CNPJ') or '').strip()
-    cnpj_receb = (doc_root.findtext('.//receb/CNPJ') or '').strip()
-    if cnpj_exped == cnpj or cnpj_receb == cnpj:
-        return 'terceiro'
-
-    # Último recurso
-    for elem in doc_root.iter('CNPJ'):
-        if (elem.text or '').strip() == cnpj:
-            return 'terceiro'
-
-    return 'destinatario'
-
-
-# ===========================================================================
-# 4. Parser de XML para upload manual
-# ===========================================================================
-def processar_xml_upload(xml_content: bytes, cnpj_empresa: str):
-    """
-    Parseia um XML de NFe/CTe/MDFe/NFSe/CCe carregado manualmente.
-    Retorna (dict_dados, erro_string).
-    """
-    try:
-        root = strip_namespaces(xml_content)
-    except Exception as e:
-        return None, f'XML inválido: {e}'
-
-    tipo_doc = 'nfe'
-    root_tag = root.tag.lower() if root.tag else ''
-
-    if 'cte' in root_tag or root.find('.//chCTe') is not None or root.find('.//infCte') is not None:
-        tipo_doc = 'cte'
-    elif 'mdfe' in root_tag or root.find('.//chMDFe') is not None or root.find('.//infMDFe') is not None:
-        tipo_doc = 'mdfe'
-    elif 'nfse' in root_tag or root.find('.//CompNfse') is not None or root.find('.//Nfse') is not None:
-        tipo_doc = 'nfse'
-    elif root.find('.//xCorrecao') is not None and root.find('.//tpEvento') is not None:
-        tp_ev = root.findtext('.//tpEvento') or ''
-        if tp_ev == '110110':
-            tipo_doc = 'cce'
-    elif 'nfe' in root_tag or root.find('.//chNFe') is not None or root.find('.//infNFe') is not None:
-        tipo_doc = 'nfe'
-
-    dados = {
-        'tipo_documento': tipo_doc,
-        'origem': 'upload',
-        'xml_completo': xml_content.decode('utf-8', errors='ignore'),
-    }
-
-    if tipo_doc == 'cce':
-        dados['chave_referencia'] = root.findtext('.//chNFe') or ''
-        dados['texto_correcao'] = root.findtext('.//xCorrecao') or ''
-        seq = root.findtext('.//nSeqEvento') or '1'
-        chave_orig = dados['chave_referencia']
-        dados['chave_acesso'] = f'{chave_orig}CCe{seq.zfill(2)}' if chave_orig else ''
-        dados['emitente_cnpj'] = root.findtext('.//CNPJ') or ''
-        dh = root.findtext('.//dhEvento') or ''
-        if dh:
-            try:
-                dados['data_emissao'] = timezone.make_aware(datetime.fromisoformat(dh.replace('T', ' ')[:19]))
-            except Exception:
-                pass
-        dados['papel_empresa'] = _herdar_papel_cce(
-            dados.get('chave_referencia', ''), root, cnpj_empresa
-        )
-    elif tipo_doc == 'nfse':
-        dados['chave_acesso'] = (root.findtext('.//chaveAcesso') or
-                                  root.findtext('.//InfNfse/Numero') or
-                                  root.findtext('.//CodigoVerificacao') or '')
-        dados['emitente_cnpj'] = (root.findtext('.//Cnpj') or
-                                   root.findtext('.//PrestadorServico/IdentificacaoPrestador/Cnpj') or '')
-        dados['emitente_nome'] = (root.findtext('.//RazaoSocial') or
-                                   root.findtext('.//PrestadorServico/RazaoSocial') or '')
-        valor_str = (root.findtext('.//ValorServicos') or
-                     root.findtext('.//Servico/Valores/ValorServicos') or '')
-        if valor_str:
-            try:
-                dados['valor_total'] = Decimal(valor_str)
-            except Exception:
-                pass
-        dados['numero_nf'] = root.findtext('.//Numero') or root.findtext('.//InfNfse/Numero') or ''
-        dh = root.findtext('.//DataEmissao') or root.findtext('.//InfNfse/DataEmissao') or ''
-        if dh:
-            try:
-                dados['data_emissao'] = timezone.make_aware(datetime.fromisoformat(dh.replace('T', ' ')[:19]))
-            except Exception:
-                pass
-        dados['papel_empresa'] = _detectar_papel_empresa(root, cnpj_empresa)
-    else:
-        # NFe, CTe, MDFe
-        chave_tags = {'nfe': './/chNFe', 'cte': './/chCTe', 'mdfe': './/chMDFe'}
-        dados['chave_acesso'] = root.findtext(chave_tags.get(tipo_doc, './/chNFe')) or ''
-        dados['emitente_cnpj'] = root.findtext('.//emit/CNPJ') or ''
-        dados['emitente_nome'] = root.findtext('.//emit/xNome') or ''
-        dados['emitente_ie'] = root.findtext('.//emit/IE') or ''
-
-        valor_tags = {'nfe': './/vNF', 'cte': './/vTPrest', 'mdfe': './/vCarga'}
-        valor_str = root.findtext(valor_tags.get(tipo_doc, './/vNF')) or ''
-        if valor_str:
-            try:
-                dados['valor_total'] = Decimal(valor_str)
-            except Exception:
-                pass
-
-        nf_tags = {'nfe': './/nNF', 'cte': './/nCT', 'mdfe': './/nMDF'}
-        dados['numero_nf'] = root.findtext(nf_tags.get(tipo_doc, './/nNF')) or ''
-        dados['serie'] = root.findtext('.//serie') or ''
-        dados['natureza_operacao'] = root.findtext('.//natOp') or ''
-
-        data_str = root.findtext('.//dhEmi') or ''
-        if data_str:
-            try:
-                dados['data_emissao'] = timezone.make_aware(datetime.fromisoformat(data_str.replace('T', ' ')[:19]))
-            except Exception:
-                pass
-
-        dados['papel_empresa'] = _detectar_papel_empresa(root, cnpj_empresa)
-
-    return dados, None
+def processar_xml_upload(xml_content: bytes, cnpj_empresa: str = ''):
+    """Wrapper compatível para parsing de XMLs importados manualmente ou via URL."""
+    return parse_xml_documento(xml_content, cnpj_empresa=cnpj_empresa)

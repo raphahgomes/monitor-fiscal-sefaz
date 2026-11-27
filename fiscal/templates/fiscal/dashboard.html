@@ -1,324 +1,389 @@
 {% extends 'base.html' %}
 {% load humanize %}
 
-{% block title %}Fiscal — Dashboard{% endblock %}
+{% block title %}Dashboard — {{ white_label.nome }}{% endblock %}
 
 {% block content %}
-<div class="container mx-auto px-4 py-6">
+<div class="container mx-auto px-4 py-6"
+     x-data="{
+         modalOpen: false,
+         modalLoading: false,
+         modalContent: '',
+         recusaOpen: false,
+         recusaDocId: '',
+         recusaDocNum: '',
+         openRecusa(id, num) {
+             this.recusaDocId = id;
+             this.recusaDocNum = num || '';
+             this.recusaOpen = true;
+         },
+         openModal(id) {
+             var cleanId = parseInt(String(id).replace(/\./g, '').replace(/,/g, ''), 10);
+             this.modalOpen = true;
+             this.modalLoading = true;
+             fetch('/fiscal/documentos/' + cleanId + '/?modal=1', {
+                 headers: { 'X-Requested-With': 'XMLHttpRequest' }
+             })
+             .then(r => r.text())
+             .then(html => {
+                 this.modalContent = html;
+                 this.modalLoading = false;
+             })
+             .catch(() => {
+                 this.modalLoading = false;
+                 this.modalContent = '<div class=\'bg-white p-6 rounded-xl text-rose-600 text-center\'>Erro ao carregar resumo do documento.</div>';
+             });
+         }
+     }">
     <!-- Header -->
     <div class="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
         <div>
-            <h1 class="text-2xl font-bold text-gray-900">
-                <i class="fas fa-file-invoice text-primary-purple mr-2"></i>
-                Monitor Fiscal
+            <h1 class="text-2xl font-bold text-slate-900">
+                <i class="fas fa-file-invoice text-brand mr-2"></i>
+                Painel de Monitoramento Fiscal
             </h1>
-            <p class="text-gray-600 mt-1">
-                Documentos fiscais emitidos contra o CNPJ
-                {% if config %}
-                    <span class="font-mono font-semibold">{{ config.cnpj }}</span>
-                {% endif %}
+            <p class="text-slate-500 text-sm mt-1">
+                {{ org_atual.nome }} &mdash; {{ configs|length }} CNPJ(s) configurado(s)
             </p>
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-            <a href="{% url 'fiscal:importar_xml' %}" class="btn btn-secondary">
-                <i class="fas fa-upload mr-1"></i> Importar XML
+        <div class="flex flex-wrap items-center gap-2.5">
+            <a href="{% url 'fiscal:exportar_pacote_contabil' %}?mes={{ mes }}&ano={{ ano }}{% if filtro_cnpj != 'todos' %}&cnpj={{ filtro_cnpj }}{% endif %}"
+               class="btn btn-secondary">
+                <i class="fas fa-file-archive text-brand mr-1.5"></i> Pacote Contábil (.zip)
             </a>
+            <a href="{% url 'fiscal:importar_xml' %}" class="btn btn-secondary">
+                <i class="fas fa-upload mr-1.5"></i> Importar XML
+            </a>
+            <form method="post" action="{% url 'fiscal:buscar_historico_nfse' %}">
+                {% csrf_token %}
+                <input type="hidden" name="ano" value="{{ ano }}">
+                <input type="hidden" name="next" value="{% url 'fiscal:dashboard' %}?mes=0&ano={{ ano }}">
+                <button type="submit" class="btn btn-secondary" title="Busca mês a mês no Portal Nacional + Sefin XML para o ano selecionado">
+                    <i class="fas fa-history text-teal-600 mr-1.5"></i> Puxar NFS-e {{ ano }} Inteiro
+                </button>
+            </form>
             <form method="post" action="{% url 'fiscal:forcar_consulta' %}">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-secondary">
-                    <i class="fas fa-sync-alt mr-1"></i> Consultar SEFAZ
+                    <i class="fas fa-sync-alt mr-1.5"></i> Consultar SEFAZ
                 </button>
             </form>
             <a href="{% url 'fiscal:documento_list' %}" class="btn btn-primary">
-                <i class="fas fa-list mr-1"></i> Ver Todos
+                <i class="fas fa-list mr-1.5"></i> Ver Documentos
             </a>
         </div>
     </div>
 
-    <!-- Seletor de Mês/Ano -->
+    {% include 'fiscal/components/_nav_tabs.html' %}
+
+    <!-- Alertas de Certificado -->
+    {% if alertas_certificado %}
+    <div class="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start gap-3">
+            <i class="fas fa-certificate text-amber-600 text-lg mt-0.5"></i>
+            <div class="text-xs text-amber-900 space-y-1">
+                <p class="font-bold text-sm">Atenção aos Certificados Digitais:</p>
+                {% for ac in alertas_certificado %}
+                <p>
+                    <span class="font-mono font-semibold">{{ ac.cnpj_formatado }}</span> ({{ ac.razao_social|default:"Empresa" }}):
+                    {% if not ac.tem_certificado %}
+                        Nenhum arquivo .pfx enviado.
+                    {% elif ac.certificado_vencido %}
+                        <strong class="text-rose-700">Certificado expirado</strong> em {{ ac.certificado_valido_ate|date:"d/m/Y" }}.
+                    {% else %}
+                        Vence em <strong>{{ ac.dias_vencimento_certificado }} dia(s)</strong> ({{ ac.certificado_valido_ate|date:"d/m/Y" }}).
+                    {% endif %}
+                </p>
+                {% endfor %}
+            </div>
+        </div>
+        <a href="{% url 'fiscal:configuracao' %}" class="btn btn-secondary text-xs whitespace-nowrap">
+            Atualizar Certificado
+        </a>
+    </div>
+    {% endif %}
+
+    <!-- Filtro Mês / Ano / CNPJ -->
     <div class="card p-4 mb-6">
-        <form method="get" class="flex items-end gap-4">
+        <form method="get" class="flex flex-wrap items-end gap-4">
             <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">Mês</label>
-                <select name="mes" class="border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-purple/20 focus:border-primary-purple">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Mês</label>
+                <select name="mes" class="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                    <option value="0" {% if mes == 0 %}selected{% endif %}>Todos os meses (Ano Inteiro)</option>
                     {% for num, nome in meses %}
                     <option value="{{ num }}" {% if mes == num %}selected{% endif %}>{{ nome }}</option>
                     {% endfor %}
                 </select>
             </div>
             <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">Ano</label>
-                <select name="ano" class="border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-purple/20 focus:border-primary-purple">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Ano</label>
+                <select name="ano" class="border border-slate-300 rounded-lg px-3 py-2 text-sm">
                     {% for a in anos_disponiveis %}
                     <option value="{{ a }}" {% if ano == a %}selected{% endif %}>{{ a }}</option>
                     {% endfor %}
                 </select>
             </div>
+            {% if cnpjs_disponiveis|length > 1 %}
+            <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">CNPJ Monitorado</label>
+                <select name="cnpj" class="border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                    <option value="todos">Todos os CNPJs</option>
+                    {% for c in cnpjs_disponiveis %}
+                    <option value="{{ c.cnpj }}" {% if filtro_cnpj == c.cnpj %}selected{% endif %}>
+                        {{ c.cnpj }} {% if c.razao_social %}— {{ c.razao_social|truncatechars:25 }}{% endif %}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% endif %}
             <button type="submit" class="btn btn-primary">
-                <i class="fas fa-filter mr-1"></i> Filtrar
+                <i class="fas fa-filter mr-1.5"></i> Filtrar
             </button>
         </form>
     </div>
 
     <!-- Cards de Status -->
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=sem_manifestacao" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition">
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=sem_manifestacao" class="card p-4 hover:shadow-md transition">
             <div class="flex items-center justify-between">
                 <div>
-                    <p class="text-sm text-gray-600">Pendentes</p>
-                    <p class="text-2xl font-bold text-yellow-600">{{ sem_manifestacao }}</p>
+                    <p class="text-xs text-slate-500">Pendentes</p>
+                    <p class="text-2xl font-bold text-amber-600">{{ sem_manifestacao }}</p>
                 </div>
-                <div class="w-12 h-12 bg-yellow-100 rounded-full flex items-center justify-center">
-                    <i class="fas fa-clock text-yellow-600 text-lg"></i>
+                <div class="w-11 h-11 bg-amber-100 rounded-full flex items-center justify-center">
+                    <i class="fas fa-clock text-amber-600"></i>
                 </div>
             </div>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=ciencia" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition">
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=ciencia" class="card p-4 hover:shadow-md transition">
             <div class="flex items-center justify-between">
                 <div>
-                    <p class="text-sm text-gray-600">Ciência</p>
-                    <p class="text-2xl font-bold text-blue-600">{{ ciencia }}</p>
+                    <p class="text-xs text-slate-500">Ciência</p>
+                    <p class="text-2xl font-bold text-sky-600">{{ ciencia }}</p>
                 </div>
-                <div class="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center">
-                    <i class="fas fa-eye text-blue-600 text-lg"></i>
+                <div class="w-11 h-11 bg-sky-100 rounded-full flex items-center justify-center">
+                    <i class="fas fa-eye text-sky-600"></i>
                 </div>
             </div>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=confirmada" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition">
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=confirmada" class="card p-4 hover:shadow-md transition">
             <div class="flex items-center justify-between">
                 <div>
-                    <p class="text-sm text-gray-600">Confirmadas</p>
-                    <p class="text-2xl font-bold text-green-600">{{ confirmadas }}</p>
+                    <p class="text-xs text-slate-500">Confirmadas</p>
+                    <p class="text-2xl font-bold text-emerald-600">{{ confirmadas }}</p>
                 </div>
-                <div class="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center">
-                    <i class="fas fa-check-circle text-green-600 text-lg"></i>
+                <div class="w-11 h-11 bg-emerald-100 rounded-full flex items-center justify-center">
+                    <i class="fas fa-check-circle text-emerald-600"></i>
                 </div>
             </div>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=desconhecida" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition">
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&status=desconhecida" class="card p-4 hover:shadow-md transition">
             <div class="flex items-center justify-between">
                 <div>
-                    <p class="text-sm text-gray-600">Recusadas</p>
-                    <p class="text-2xl font-bold text-red-600">{{ desconhecidas|add:nao_realizadas }}</p>
+                    <p class="text-xs text-slate-500">Recusadas</p>
+                    <p class="text-2xl font-bold text-rose-600">{{ desconhecidas|add:nao_realizadas }}</p>
                 </div>
-                <div class="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center">
-                    <i class="fas fa-times-circle text-red-600 text-lg"></i>
+                <div class="w-11 h-11 bg-rose-100 rounded-full flex items-center justify-center">
+                    <i class="fas fa-times-circle text-rose-600"></i>
                 </div>
             </div>
         </a>
-        <div class="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
+        <div class="card p-4">
             <div class="flex items-center justify-between">
                 <div>
-                    <p class="text-sm text-gray-600">Valor Total</p>
-                    <p class="text-xl font-bold text-gray-900">R$ {{ valor_total|floatformat:2|intcomma }}</p>
+                    <p class="text-xs text-slate-500">Valor no Período</p>
+                    <p class="text-xl font-bold text-slate-900">R$ {{ valor_total|floatformat:2|intcomma }}</p>
                 </div>
-                <div class="w-12 h-12 bg-purple-100 rounded-full flex items-center justify-center">
-                    <i class="fas fa-dollar-sign text-purple-600 text-lg"></i>
+                <div class="w-11 h-11 bg-blue-50 rounded-full flex items-center justify-center">
+                    <i class="fas fa-dollar-sign text-brand"></i>
                 </div>
             </div>
         </div>
     </div>
 
     <!-- Cards por Tipo -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=nfe" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-file-invoice text-blue-600 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_nfe }}</p>
-            <p class="text-xs text-gray-500 mt-1">NF-e</p>
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 mb-6">
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=nfe" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-file-invoice text-blue-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_nfe }}</p>
+            <p class="text-xs text-slate-500">NF-e</p>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=cte" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-truck text-green-600 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_cte }}</p>
-            <p class="text-xs text-gray-500 mt-1">CT-e</p>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=nfce" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-receipt text-emerald-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_nfce }}</p>
+            <p class="text-xs text-slate-500">NFC-e</p>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=mdfe" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-route text-orange-600 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_mdfe }}</p>
-            <p class="text-xs text-gray-500 mt-1">MDF-e</p>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=cte" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-truck text-indigo-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_cte }}</p>
+            <p class="text-xs text-slate-500">CT-e</p>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=nfse" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-concierge-bell text-purple-600 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_nfse }}</p>
-            <p class="text-xs text-gray-500 mt-1">NFS-e</p>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=mdfe" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-route text-orange-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_mdfe }}</p>
+            <p class="text-xs text-slate-500">MDF-e</p>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=cce" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-edit text-yellow-600 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_cce }}</p>
-            <p class="text-xs text-gray-500 mt-1">CC-e</p>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=nfse" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-file-contract text-teal-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_nfse }}</p>
+            <p class="text-xs text-slate-500">NFS-e</p>
         </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=resumo" class="bg-white rounded-xl border border-gray-200 shadow-sm p-4 hover:shadow-md transition text-center">
-            <i class="fas fa-file text-gray-500 text-2xl mb-2"></i>
-            <p class="text-2xl font-bold text-gray-900">{{ total_resumo }}</p>
-            <p class="text-xs text-gray-500 mt-1">Resumo</p>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=cce" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-pen text-amber-600 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_cce }}</p>
+            <p class="text-xs text-slate-500">CC-e</p>
         </a>
-    </div>
-
-    <!-- Papel da Empresa -->
-    {% if total_destinatario or total_transportador %}
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&papel=destinatario" class="bg-white rounded-xl border border-gray-200 shadow-sm p-3 hover:shadow-md transition">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
-                    <i class="fas fa-inbox text-blue-600"></i>
-                </div>
-                <div>
-                    <p class="text-lg font-bold text-gray-900">{{ total_destinatario }}</p>
-                    <p class="text-xs text-gray-500">Destinatário</p>
-                </div>
-            </div>
-        </a>
-        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&papel=transportador" class="bg-white rounded-xl border border-gray-200 shadow-sm p-3 hover:shadow-md transition">
-            <div class="flex items-center gap-3">
-                <div class="w-10 h-10 bg-green-100 rounded-full flex items-center justify-center flex-shrink-0">
-                    <i class="fas fa-shipping-fast text-green-600"></i>
-                </div>
-                <div>
-                    <p class="text-lg font-bold text-gray-900">{{ total_transportador }}</p>
-                    <p class="text-xs text-gray-500">Transportador</p>
-                </div>
-            </div>
+        <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}&tipo=resumo" class="card p-3.5 hover:shadow-md transition text-center">
+            <i class="fas fa-file text-slate-500 text-xl mb-1.5"></i>
+            <p class="text-xl font-bold text-slate-900">{{ total_resumo }}</p>
+            <p class="text-xs text-slate-500">Resumo</p>
         </a>
     </div>
-    {% endif %}
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <!-- Últimos Documentos -->
         <div class="lg:col-span-2">
             <div class="card overflow-hidden">
-                <div class="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-                    <h2 class="text-lg font-semibold text-gray-900">
-                        <i class="fas fa-clock text-gray-400 mr-2"></i> Últimos Documentos
+                <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                    <h2 class="text-base font-bold text-slate-900">
+                        <i class="fas fa-clock text-slate-400 mr-2"></i> Últimos Documentos
                     </h2>
-                    <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}" class="text-sm text-primary-purple hover:underline">
-                        Ver todos →
+                    <a href="{% url 'fiscal:documento_list' %}?mes={{ mes }}&ano={{ ano }}" class="text-xs font-semibold text-brand hover:underline">
+                        Ver todos &rarr;
                     </a>
                 </div>
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
-                        <tr>
-                            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Emitente</th>
-                            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">NF</th>
-                            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Tipo</th>
-                            <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Valor</th>
-                            <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody class="bg-white divide-y divide-gray-200">
-                        {% for doc in ultimos_documentos %}
-                        <tr class="hover:bg-gray-50 cursor-pointer" onclick="window.location='{% url 'fiscal:documento_detail' doc.pk %}'">
-                            <td class="px-4 py-3">
-                                <p class="text-sm font-medium text-gray-900 truncate max-w-[200px]">{{ doc.emitente_nome|default:"—" }}</p>
-                                <p class="text-xs text-gray-500 font-mono">{{ doc.cnpj_formatado }}</p>
-                            </td>
-                            <td class="px-4 py-3 text-sm text-gray-600">
-                                {{ doc.numero_nf|default:"—" }}
-                                {% if doc.data_emissao %}
-                                <br><span class="text-xs text-gray-400">{{ doc.data_emissao|date:"d/m/Y" }}</span>
-                                {% endif %}
-                            </td>
-                            <td class="px-4 py-3">
-                                <span class="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded {{ doc.tipo_badge_css }}">
-                                    <i class="{{ doc.tipo_badge_icon }} mr-1"></i> {{ doc.get_tipo_documento_display }}
-                                </span>
-                            </td>
-                            <td class="px-4 py-3 text-right text-sm font-semibold text-gray-900">
-                                {% if doc.valor_total %}R$ {{ doc.valor_total|floatformat:2|intcomma }}{% else %}—{% endif %}
-                            </td>
-                            <td class="px-4 py-3 text-center">
-                                <span class="inline-flex items-center px-2 py-1 text-xs font-medium rounded-full {{ doc.badge_css }}">
-                                    <i class="{{ doc.badge_icon }} mr-1"></i>
-                                    {{ doc.get_status_manifestacao_display }}
-                                </span>
-                            </td>
-                        </tr>
-                        {% empty %}
-                        <tr>
-                            <td colspan="5" class="px-6 py-12 text-center text-gray-500">
-                                <i class="fas fa-inbox text-4xl text-gray-300 mb-4 block"></i>
-                                <p class="text-lg font-medium">Nenhum documento fiscal encontrado</p>
-                                <p class="mt-1 text-sm">Configure o certificado e clique em "Consultar SEFAZ"</p>
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-slate-200 text-sm">
+                        <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                            <tr>
+                                <th class="px-4 py-3 text-left">Emitente</th>
+                                <th class="px-4 py-3 text-left">Nº Doc</th>
+                                <th class="px-4 py-3 text-left">Tipo</th>
+                                <th class="px-4 py-3 text-right">Valor</th>
+                                <th class="px-4 py-3 text-center">Status</th>
+                                <th class="px-4 py-3 text-right">Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-slate-200">
+                            {% for doc in ultimos_documentos %}
+                            <tr class="hover:bg-slate-50">
+                                <td class="px-4 py-3">
+                                    <a href="{% url 'fiscal:documento_detail' doc.pk %}" class="text-sm font-medium text-slate-900 hover:text-brand truncate block max-w-[190px]">
+                                        {{ doc.emitente_nome_exibicao|default:"—" }}
+                                    </a>
+                                    <p class="text-xs text-slate-500 font-mono">{{ doc.cnpj_formatado }}</p>
+                                </td>
+                                <td class="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
+                                    <a href="{% url 'fiscal:documento_detail' doc.pk %}" class="font-semibold text-sm hover:text-brand">
+                                        {{ doc.numero_nf_exibicao|default:"—" }}
+                                    </a>
+                                    {% if doc.data_emissao %}<br><span class="text-slate-400">{{ doc.data_emissao|date:"d/m/Y" }}</span>{% endif %}
+                                </td>
+                                <td class="px-4 py-3 whitespace-nowrap">
+                                    <span class="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded {{ doc.tipo_badge_css }}">
+                                        <i class="{{ doc.tipo_badge_icon }} mr-1"></i> {{ doc.get_tipo_documento_display }}
+                                    </span>
+                                </td>
+                                <td class="px-4 py-3 text-right text-sm font-semibold text-slate-900 whitespace-nowrap">
+                                    {% if doc.valor_total %}R$ {{ doc.valor_total|floatformat:2|intcomma }}{% else %}—{% endif %}
+                                </td>
+                                <td class="px-4 py-3 text-center whitespace-nowrap">
+                                    <span class="inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-full {{ doc.badge_css }}">
+                                        <i class="{{ doc.badge_icon }} mr-1"></i>
+                                        {{ doc.get_status_manifestacao_display }}
+                                    </span>
+                                </td>
+                                <td class="px-4 py-3 text-right whitespace-nowrap">
+                                    {% include 'fiscal/components/_doc_actions.html' with show_modal_btn=True %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="6" class="px-6 py-12 text-center text-slate-500">
+                                    <i class="fas fa-inbox text-3xl text-slate-300 mb-3 block"></i>
+                                    <p class="text-sm font-medium">Nenhum documento encontrado neste período</p>
+                                    <p class="text-xs text-slate-400 mt-1">Envie um certificado A1 em Certificados &amp; CNPJs ou importe XMLs manualmente.</p>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
 
         <!-- Sidebar -->
         <div class="space-y-6">
-            <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">
-                    <i class="fas fa-cog text-gray-400 mr-2"></i> Configuração
-                </h3>
-                {% if config %}
-                <div class="space-y-3 text-sm">
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">CNPJ</span>
-                        <span class="font-mono font-medium">{{ config.cnpj }}</span>
-                    </div>
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Ambiente</span>
-                        <span class="px-2 py-0.5 text-xs rounded-full {% if config.ambiente == 1 %}bg-green-100 text-green-700{% else %}bg-yellow-100 text-yellow-700{% endif %}">
-                            {{ config.get_ambiente_display }}
-                        </span>
-                    </div>
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Último NSU</span>
-                        <span class="font-mono text-xs">{{ config.ult_nsu }}</span>
-                    </div>
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Status</span>
-                        {% if config.ativo %}
-                        <span class="px-2 py-0.5 text-xs bg-green-100 text-green-700 rounded-full">Ativo</span>
-                        {% else %}
-                        <span class="px-2 py-0.5 text-xs bg-red-100 text-red-700 rounded-full">Inativo</span>
-                        {% endif %}
-                    </div>
-                    {% if config.ultima_consulta %}
-                    <div class="flex justify-between">
-                        <span class="text-gray-500">Última consulta</span>
-                        <span class="text-xs">{{ config.ultima_consulta|timesince }} atrás</span>
-                    </div>
-                    {% endif %}
+            <div class="card p-5">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-base font-bold text-slate-900">
+                        <i class="fas fa-certificate text-slate-400 mr-1.5"></i> CNPJs Monitorados
+                    </h3>
+                    <a href="{% url 'fiscal:configuracao' %}" class="text-xs font-semibold text-brand hover:underline">Gerenciar</a>
                 </div>
-                <a href="{% url 'fiscal:configuracao' %}" class="mt-4 block text-center text-sm text-primary-purple hover:underline">
-                    <i class="fas fa-edit mr-1"></i> Editar Configuração
-                </a>
-                {% else %}
-                <div class="text-center py-4">
-                    <i class="fas fa-exclamation-triangle text-yellow-500 text-2xl mb-2"></i>
-                    <p class="text-sm text-gray-600">Nenhuma configuração encontrada</p>
-                    <a href="{% url 'fiscal:configuracao' %}" class="mt-2 btn btn-primary text-sm">Configurar</a>
+                <div class="space-y-3 text-xs">
+                    {% for cfg in configs %}
+                    <div class="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="font-semibold text-slate-900 truncate">{{ cfg.razao_social|default:"Empresa" }}</span>
+                            {% if cfg.ativo %}
+                            <span class="px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-full font-medium">Ativo</span>
+                            {% else %}
+                            <span class="px-2 py-0.5 bg-slate-200 text-slate-600 rounded-full">Pausado</span>
+                            {% endif %}
+                        </div>
+                        <p class="font-mono text-slate-500">{{ cfg.cnpj_formatado }} · NSU {{ cfg.ult_nsu }}</p>
+                    </div>
+                    {% empty %}
+                    <div class="text-center py-4">
+                        <p class="text-slate-500 mb-2">Nenhum CNPJ configurado.</p>
+                        <a href="{% url 'fiscal:configuracao' %}" class="btn btn-primary text-xs">Enviar Certificado .pfx</a>
+                    </div>
+                    {% endfor %}
                 </div>
-                {% endif %}
             </div>
 
-            <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">
-                    <i class="fas fa-history text-gray-400 mr-2"></i> Últimas Consultas
+            <div class="card p-5">
+                <h3 class="text-base font-bold text-slate-900 mb-3">
+                    <i class="fas fa-history text-slate-400 mr-1.5"></i> Últimas Consultas
                 </h3>
-                <div class="space-y-3">
+                <div class="space-y-2.5 text-xs">
                     {% for log in ultimos_logs %}
-                    <div class="flex items-start gap-3 py-2 {% if not forloop.last %}border-b border-gray-100{% endif %}">
-                        <div class="mt-1">
-                            {% if log.sucesso %}<i class="fas fa-check-circle text-green-500"></i>
-                            {% else %}<i class="fas fa-times-circle text-red-500"></i>{% endif %}
-                        </div>
-                        <div class="flex-1 min-w-0">
-                            <p class="text-sm text-gray-900">
-                                {{ log.documentos_encontrados }} doc{{ log.documentos_encontrados|pluralize:"s" }}
-                                <span class="text-gray-400">· cStat {{ log.codigo_retorno|default:"—" }}</span>
+                    <div class="flex items-start gap-2.5 py-2 border-b border-slate-100 last:border-0">
+                        {% if log.sucesso %}<i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                        {% else %}<i class="fas fa-times-circle text-rose-500 mt-0.5"></i>{% endif %}
+                        <div class="min-w-0 flex-1">
+                            <p class="text-slate-800 font-medium">
+                                {{ log.get_tipo_consulta_display }} · {{ log.documentos_encontrados }} doc(s)
+                                <span class="text-slate-400">(cStat {{ log.codigo_retorno|default:"—" }})</span>
                             </p>
-                            <p class="text-xs text-gray-500">{{ log.data_consulta|timesince }} atrás</p>
+                            <p class="text-slate-400">{{ log.data_consulta|timesince }} atrás</p>
                         </div>
                     </div>
                     {% empty %}
-                    <p class="text-sm text-gray-500 text-center py-4">Nenhuma consulta realizada</p>
+                    <p class="text-slate-400 text-center py-3">Nenhuma consulta registrada.</p>
                     {% endfor %}
                 </div>
             </div>
         </div>
     </div>
+    <!-- Modal Resumo Rápido -->
+    <div x-show="modalOpen" x-cloak @keydown.escape.window="modalOpen = false"
+         class="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+        <div class="fixed inset-0" @click="modalOpen = false"></div>
+        <div class="relative z-10 w-full max-w-4xl flex justify-center">
+            <template x-if="modalLoading">
+                <div class="bg-white rounded-2xl p-8 shadow-2xl flex flex-col items-center gap-3">
+                    <i class="fas fa-spinner fa-spin text-2xl text-brand"></i>
+                    <p class="text-sm font-medium text-slate-600">Carregando resumo...</p>
+                </div>
+            </template>
+            <template x-if="!modalLoading">
+                <div x-html="modalContent" class="w-full"></div>
+            </template>
+        </div>
+    </div>
+
+    {% include 'fiscal/components/_manifestacao_modal.html' %}
 </div>
 {% endblock %}

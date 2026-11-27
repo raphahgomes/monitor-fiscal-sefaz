@@ -1,0 +1,231 @@
+{% load humanize %}
+
+<div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col border border-slate-200">
+    <!-- Cabeçalho com identificação clara por tipo -->
+    <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-4">
+        <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="inline-flex items-center px-2.5 py-1 text-xs font-semibold rounded {{ doc.tipo_badge_css }}">
+                    <i class="{{ doc.tipo_badge_icon }} mr-1"></i> {{ doc.get_tipo_documento_display }}
+                </span>
+                <h2 class="text-lg font-bold text-slate-900">
+                    {% if doc.numero_nf_exibicao %}Nº {{ doc.numero_nf_exibicao }}{% else %}Documento Fiscal{% endif %}
+                    {% if doc.serie %}<span class="text-slate-400 font-normal text-sm ml-1">Série {{ doc.serie }}</span>{% endif %}
+                </h2>
+                <span class="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full {{ doc.badge_css }}">
+                    <i class="{{ doc.badge_icon }} mr-1"></i> {{ doc.get_status_manifestacao_display }}
+                </span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">{{ resumo_doc.categoria_titulo }}</p>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+            <a href="{% url 'fiscal:documento_detail' doc.pk %}" class="btn btn-secondary text-xs py-1.5 px-3">
+                <i class="fas fa-external-link-alt mr-1"></i> Tela Cheia
+            </a>
+            <button @click="modalOpen = false" type="button" class="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg">
+                <i class="fas fa-times text-lg"></i>
+            </button>
+        </div>
+    </div>
+
+    <div class="p-6 overflow-y-auto space-y-5 flex-1 text-sm">
+        <!-- Dados principais + Partes conforme tipo (NF-e / NFS-e / CT-e / MDF-e) -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <div class="sm:col-span-3">
+                <label class="text-xs text-slate-500 block">Chave de Acesso</label>
+                <p class="font-mono text-xs text-slate-800 break-all bg-white p-2 rounded border border-slate-200 mt-1 select-all">{{ doc.chave_acesso }}</p>
+            </div>
+            <div>
+                <label class="text-xs text-slate-500 block">{{ resumo_doc.label_emitente }}</label>
+                <p class="font-semibold text-slate-900">{{ doc.emitente_nome_exibicao|default:"—" }}</p>
+                <p class="font-mono text-xs text-slate-500">{{ doc.cnpj_formatado }}</p>
+            </div>
+            <div>
+                <label class="text-xs text-slate-500 block">{{ resumo_doc.label_destinatario }} &amp; Emissão</label>
+                <p class="font-medium text-slate-800 truncate">{{ doc.destinatario_nome|default:doc.destinatario_cnpj|default:"—" }}</p>
+                <p class="text-xs text-slate-500">{% if doc.data_emissao %}{{ doc.data_emissao|date:"d/m/Y H:i" }}{% else %}—{% endif %}</p>
+            </div>
+            <div>
+                <label class="text-xs text-slate-500 block">Valor Total</label>
+                <p class="text-lg font-extrabold text-slate-900">
+                    {% if doc.valor_total %}R$ {{ doc.valor_total|floatformat:2|intcomma }}{% else %}—{% endif %}
+                </p>
+                <p class="text-[11px] text-slate-500">{{ doc.papel_badge_label }}</p>
+            </div>
+        </div>
+
+        <!-- Seção específica: NFS-e (Serviços) -->
+        {% if doc.tipo_documento == 'nfse' %}
+        <div class="border border-teal-200 bg-teal-50/40 rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+                <h3 class="text-xs font-bold uppercase text-teal-800">
+                    <i class="fas fa-file-contract mr-1.5"></i> Resumo da Nota de Serviço (NFS-e)
+                </h3>
+                {% if resumo_doc.municipio_prestacao %}
+                <span class="text-xs text-teal-700 font-medium">Local: {{ resumo_doc.municipio_prestacao }}</span>
+                {% endif %}
+            </div>
+            {% if resumo_doc.discriminacao_servico %}
+            <div class="bg-white border border-teal-100 rounded-lg p-3 text-xs text-slate-700 leading-relaxed">
+                <span class="block text-[11px] font-semibold text-slate-400 uppercase mb-1">Discriminação do Serviço</span>
+                {{ resumo_doc.discriminacao_servico }}
+            </div>
+            {% endif %}
+            <div class="grid grid-cols-3 gap-3 text-xs">
+                <div class="bg-white border border-teal-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">Valor dos Serviços</span>
+                    <strong class="text-slate-900">{% if resumo_doc.valor_servicos != None %}R$ {{ resumo_doc.valor_servicos|floatformat:2|intcomma }}{% else %}R$ {{ doc.valor_total|default_if_none:"0.00"|floatformat:2|intcomma }}{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-teal-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">ISS</span>
+                    <strong class="text-slate-900">{% if resumo_doc.valor_iss != None %}R$ {{ resumo_doc.valor_iss|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-teal-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">Valor Líquido</span>
+                    <strong class="text-slate-900">{% if resumo_doc.valor_liquido != None %}R$ {{ resumo_doc.valor_liquido|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+            </div>
+        </div>
+
+        <!-- Seção específica: CT-e / MDF-e (Transporte) -->
+        {% elif doc.tipo_documento == 'cte' or doc.tipo_documento == 'mdfe' %}
+        <div class="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-3">
+            <h3 class="text-xs font-bold uppercase text-indigo-800">
+                <i class="fas fa-truck mr-1.5"></i> Resumo de Transporte / Frete
+            </h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div class="bg-white border border-indigo-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">Rota</span>
+                    <strong class="text-slate-900">{{ resumo_doc.rota|default:"—" }}</strong>
+                </div>
+                <div class="bg-white border border-indigo-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">Produto Predominante</span>
+                    <strong class="text-slate-900">{{ resumo_doc.produto_predominante|default:doc.natureza_operacao|default:"—" }}</strong>
+                </div>
+                <div class="bg-white border border-indigo-100 rounded-lg p-2.5">
+                    <span class="text-slate-400 block">Valor da Carga</span>
+                    <strong class="text-slate-900">{% if resumo_doc.valor_carga != None %}R$ {{ resumo_doc.valor_carga|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+            </div>
+        </div>
+
+        <!-- Seção específica: CC-e (Carta de Correção) -->
+        {% elif doc.tipo_documento == 'cce' %}
+        <div class="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-2 text-xs">
+            <h3 class="font-bold uppercase text-amber-800">
+                <i class="fas fa-pen mr-1.5"></i> Conteúdo da Carta de Correção (CC-e)
+            </h3>
+            <p class="text-slate-800 bg-white border border-amber-100 rounded-lg p-3">{{ doc.texto_correcao|default:"Sem texto de correção." }}</p>
+            {% if doc.chave_referencia %}
+            <p class="text-slate-500 font-mono">Chave referenciada: {{ doc.chave_referencia }}</p>
+            {% endif %}
+        </div>
+
+        <!-- Seção específica: NF-e / NFC-e / Resumo -->
+        {% else %}
+        <div class="border border-blue-200 bg-blue-50/30 rounded-xl p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-xs font-bold uppercase text-blue-800">
+                    <i class="fas fa-file-invoice mr-1.5"></i> Resumo da Nota Fiscal de Produtos ({% if doc.tipo_documento == 'nfce' %}NFC-e{% else %}NF-e{% endif %})
+                </h3>
+                {% if doc.natureza_operacao %}
+                <span class="text-xs text-slate-600 font-medium">{{ doc.natureza_operacao }}</span>
+                {% endif %}
+            </div>
+
+            {% if not resumo_doc.tem_xml_completo %}
+            <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>
+                    <i class="fas fa-info-circle mr-1"></i>
+                    A SEFAZ enviou apenas o resumo prévio até o momento. Dê <strong>Ciência</strong> para liberar os itens e o XML completo (você ainda poderá Confirmar ou Desconhecer depois).
+                </span>
+            </div>
+            {% else %}
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div class="bg-white border border-blue-100 rounded-lg p-2">
+                    <span class="text-slate-400 block">Produtos</span>
+                    <strong>{% if resumo_doc.valor_produtos != None %}R$ {{ resumo_doc.valor_produtos|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-blue-100 rounded-lg p-2">
+                    <span class="text-slate-400 block">Frete</span>
+                    <strong>{% if resumo_doc.valor_frete != None %}R$ {{ resumo_doc.valor_frete|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-blue-100 rounded-lg p-2">
+                    <span class="text-slate-400 block">Desconto</span>
+                    <strong>{% if resumo_doc.valor_desconto != None %}R$ {{ resumo_doc.valor_desconto|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-blue-100 rounded-lg p-2">
+                    <span class="text-slate-400 block">ICMS</span>
+                    <strong>{% if resumo_doc.valor_icms != None %}R$ {{ resumo_doc.valor_icms|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+                <div class="bg-white border border-blue-100 rounded-lg p-2">
+                    <span class="text-slate-400 block">IPI</span>
+                    <strong>{% if resumo_doc.valor_ipi != None %}R$ {{ resumo_doc.valor_ipi|floatformat:2|intcomma }}{% else %}—{% endif %}</strong>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- Lista de Produtos / Itens (quando houver e não for NFS-e já detalhada acima) -->
+        {% if itens_detalhados and doc.tipo_documento != 'nfse' %}
+        <div class="border border-slate-200 rounded-xl overflow-hidden">
+            <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
+                Produtos / Itens ({{ itens_detalhados|length }})
+            </div>
+            <div class="max-h-52 overflow-y-auto">
+                <table class="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead class="bg-slate-50 text-slate-400 uppercase text-[10px]">
+                        <tr>
+                            <th class="px-4 py-1.5 text-left">Descrição</th>
+                            <th class="px-4 py-1.5 text-right">NCM</th>
+                            <th class="px-4 py-1.5 text-right">Qtd</th>
+                            <th class="px-4 py-1.5 text-right">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 bg-white">
+                        {% for item in itens_detalhados %}
+                        <tr>
+                            <td class="px-4 py-2 font-medium text-slate-800">{{ item.nome }}</td>
+                            <td class="px-4 py-2 text-right font-mono text-slate-500">{{ item.ncm|default:"—" }}</td>
+                            <td class="px-4 py-2 text-right text-slate-600">{% if item.quantidade != None %}{{ item.quantidade }}{% else %}—{% endif %}</td>
+                            <td class="px-4 py-2 text-right font-semibold whitespace-nowrap">
+                                {% if item.valor_total != None %}R$ {{ item.valor_total|floatformat:2|intcomma }}{% else %}—{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>Capturado em {{ doc.criado_em|date:"d/m/Y H:i" }}</span>
+        <div class="flex flex-wrap items-center gap-2">
+            {% if doc.tipo_documento == 'nfe' or doc.tipo_documento == 'resumo' %}
+                {% if doc.status_manifestacao == 'sem_manifestacao' and doc.papel_empresa == 'destinatario' %}
+                <form method="post" action="{% url 'fiscal:manifestacao' doc.pk %}" class="inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="tipo_evento" value="ciencia">
+                    <input type="hidden" name="next" value="{{ request.META.HTTP_REFERER|default:'/fiscal/documentos/' }}">
+                    <button type="submit" class="btn bg-sky-600 text-white hover:bg-sky-700 text-xs px-3 py-1.5">
+                        <i class="fas fa-eye mr-1.5"></i> Dar Ciência
+                    </button>
+                </form>
+                {% endif %}
+            {% endif %}
+            {% if doc.xml_completo or doc.status_manifestacao != 'sem_manifestacao' %}
+            <a href="{% url 'fiscal:download_xml' doc.pk %}" class="btn btn-primary text-xs px-3 py-1.5">
+                <i class="fas fa-file-code mr-1.5"></i> Baixar XML
+            </a>
+            {% endif %}
+            <a href="{% url 'fiscal:download_pdf' doc.pk %}?next={{ request.META.HTTP_REFERER|default:'/fiscal/documentos/'|urlencode }}" class="btn btn-secondary text-xs px-3 py-1.5">
+                <i class="fas fa-file-pdf text-rose-600 mr-1.5"></i> Tentar Baixar PDF
+            </a>
+            <button @click="modalOpen = false" type="button" class="btn btn-secondary text-xs px-4 py-1.5">Fechar</button>
+        </div>
+    </div>
+</div>
