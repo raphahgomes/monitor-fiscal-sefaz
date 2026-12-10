@@ -13,6 +13,7 @@ import base64
 import contextlib
 import gzip
 import hashlib
+import io
 import logging
 import os
 import random
@@ -34,6 +35,17 @@ from core.encryption import decrypt_bytes
 from .parsers import parse_xml_documento, strip_namespaces
 
 logger = logging.getLogger('fiscal')
+
+MAX_GZIP_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
+
+
+def safe_gunzip(compressed: bytes, max_bytes: int = MAX_GZIP_UNCOMPRESSED_BYTES) -> bytes:
+    """Descomprime GZip limitando o tamanho máximo em RAM (proteção contra GZip bomb)."""
+    with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as gz:
+        data = gz.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f'Payload GZip excede o limite máximo de {max_bytes} bytes.')
+    return data
 
 SEFAZ_URLS = {
     1: 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',
@@ -434,7 +446,7 @@ def processar_retorno_dfe(xml_response: bytes, config, correlation_id: str = '')
             continue
 
         try:
-            raw_xml = gzip.decompress(base64.b64decode(doc_zip.text))
+            raw_xml = safe_gunzip(base64.b64decode(doc_zip.text))
             dados, erro = parse_xml_documento(raw_xml, config.cnpj, schema_hint=schema)
             if erro or not dados:
                 logger.warning(f'[{correlation_id}] Falha ao parsear doc NSU {nsu}: {erro}')

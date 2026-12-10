@@ -32,8 +32,6 @@ _csrf_parts = [
     'http://127.0.0.1:8090',
     'http://localhost:8091',
     'http://127.0.0.1:8091',
-    'https://*.trycloudflare.com',
-    'https://*.ts.net',
 ]
 if _tailscale_ip:
     _csrf_parts.append(f'http://{_tailscale_ip}:{_admin_port}')

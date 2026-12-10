@@ -23,7 +23,7 @@ import requests
 from django.utils import timezone
 
 from .parsers import parse_xml_documento
-from .services import pfx_to_pem
+from .services import pfx_to_pem, safe_gunzip
 
 logger = logging.getLogger('fiscal')
 
@@ -122,21 +122,26 @@ def buscar_chaves_recebidas(session: requests.Session, data_inicio: date, data_f
     return list(dict.fromkeys(chaves_todas))
 
 
-def baixar_xml_nfse_sefin(cert: str, chave_portal: str) -> str | None:
+def baixar_xml_nfse_sefin(
+    cert: str,
+    chave_portal: str,
+    sefin_session: requests.Session | None = None,
+) -> str | None:
     """Baixa o XML oficial SPED via API Sefin Nacional (retorna JSON com nfseXmlGZipB64)."""
     chave_limpa = re.sub(r'^NFS', '', (chave_portal or '').strip())
     if not chave_limpa:
         return None
     url = f'{SEFIN_NFSE_API_BASE}/nfse/{chave_limpa}'
     try:
-        r = requests.get(url, cert=cert, verify=True, timeout=(10, 30))
+        http_client = sefin_session or requests
+        r = http_client.get(url, cert=cert, verify=True, timeout=(10, 30))
         if not r.ok:
             return None
         payload = r.json()
         b64_gz = payload.get('nfseXmlGZipB64') or ''
         if not b64_gz:
             return None
-        xml_bytes = gzip.decompress(base64.b64decode(b64_gz))
+        xml_bytes = safe_gunzip(base64.b64decode(b64_gz))
         xml_str = xml_bytes.decode('utf-8', errors='ignore')
         if '<infNFSe' in xml_str or '<?xml' in xml_str:
             return xml_str
@@ -321,7 +326,9 @@ def consultar_e_processar_nfse(
         docs_processados = 0
         cnpj_limpo = re.sub(r'\D', '', config.cnpj or '')
 
-        with pfx_to_pem(config) as cert:
+        with pfx_to_pem(config) as cert, requests.Session() as sefin_session:
+            sefin_session.cert = cert
+            sefin_session.verify = True
             for chave_portal in chaves:
                 chave_bd = f'NFS{chave_portal}' if not chave_portal.startswith('NFS') else chave_portal
                 doc_existente = DocumentoFiscalEntrada.objects.filter(
@@ -336,7 +343,10 @@ def consultar_e_processar_nfse(
                 ):
                     continue
 
-                xml_str = baixar_xml_nfse_sefin(cert, chave_portal) or baixar_xml_nfse(session, chave_portal)
+                xml_str = (
+                    baixar_xml_nfse_sefin(cert, chave_portal, sefin_session=sefin_session)
+                    or baixar_xml_nfse(session, chave_portal)
+                )
                 dados = None
                 if xml_str:
                     dados, _ = parse_xml_documento(xml_str, cnpj_limpo)

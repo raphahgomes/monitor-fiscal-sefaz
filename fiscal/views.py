@@ -17,7 +17,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.files.base import ContentFile
 from django.db.models import BooleanField, Case, Count, Q, Sum, Value, When
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -135,7 +135,16 @@ def _aplicar_filtros_docs(request, qs):
 
 
 class TenantFiscalMixin(LoginRequiredMixin):
-    """Garante isolamento estrito de queries por Organização (tenant)."""
+    """Garante isolamento estrito de queries e RBAC por Organização (tenant)."""
+
+    @staticmethod
+    def _get_member_role(request) -> str:
+        if request.user.is_superuser:
+            return 'admin'
+        membro = getattr(request, 'membro_org', None)
+        if membro is not None:
+            return getattr(membro, 'papel', 'leitura') or 'leitura'
+        return 'leitura'
 
     def dispatch(self, request, *args, **kwargs):
         if not request.user.is_authenticated:
@@ -146,6 +155,8 @@ class TenantFiscalMixin(LoginRequiredMixin):
             return redirect('core:licenca_bloqueada')
         self.organizacao = request.organizacao
         self.licenca = getattr(request, 'licenca', None) or getattr(self.organizacao, 'licenca', None)
+        if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and self._get_member_role(request) == 'leitura':
+            return HttpResponseForbidden('Acesso somente leitura: seu perfil não permite alterações.')
         return super().dispatch(request, *args, **kwargs)
 
     def get_org_configs_qs(self):
@@ -920,6 +931,10 @@ class ConfiguracaoFiscalView(TenantFiscalMixin, View):
     def post(self, request):
         acao = request.POST.get('acao', 'salvar')
         config_id = request.POST.get('config_id')
+        role = self._get_member_role(request)
+
+        if acao != 'consultar_agora' and role != 'admin':
+            return HttpResponseForbidden('Apenas administradores da organização podem alterar certificados ou configurações fiscais.')
 
         if acao == 'toggle_ativo' and config_id:
             cfg = get_object_or_404(self.get_org_configs_qs(), pk=config_id)
@@ -966,7 +981,7 @@ class ConfiguracaoFiscalView(TenantFiscalMixin, View):
         ambiente = int(request.POST.get('ambiente') or 1)
         ativo = request.POST.get('ativo') == 'on'
         ciencia_auto = request.POST.get('ciencia_automatica') == 'on'
-        caminho_cert = (request.POST.get('caminho_certificado') or '').strip()
+        # caminho_certificado não é aceito via formulário web por segurança (previne leitura arbitrária no container)
         nova_senha = (request.POST.get('senha_certificado') or '').strip()
         arquivo_pfx = request.FILES.get('arquivo_pfx')
 
@@ -1026,8 +1041,6 @@ class ConfiguracaoFiscalView(TenantFiscalMixin, View):
         cfg.ambiente = ambiente
         cfg.ativo = ativo
         cfg.ciencia_automatica = ciencia_auto
-        if caminho_cert:
-            cfg.caminho_certificado = caminho_cert
         if nova_senha:
             cfg.senha_certificado = nova_senha
 
