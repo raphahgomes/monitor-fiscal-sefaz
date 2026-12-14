@@ -22,7 +22,9 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    REQUESTS_CA_BUNDLE=/app/deploy/certs/cacert_bundle.pem \
+    SSL_CERT_FILE=/app/deploy/certs/cacert_bundle.pem
 
 WORKDIR /app
 
@@ -36,7 +38,8 @@ COPY . .
 
 RUN sed -i 's/\r$//' /app/deploy/entrypoint.sh \
     && chmod +x /app/deploy/entrypoint.sh \
-    && mkdir -p /app/staticfiles /app/media /app/logs \
+    && mkdir -p /app/staticfiles /app/media /app/logs /app/deploy/certs \
+    && python -c "import urllib.request, certifi; from cryptography import x509; from cryptography.hazmat.primitives import serialization; base=open(certifi.where(),'rb').read(); extra=b'\n'.join(x509.load_der_x509_certificate(urllib.request.urlopen(u,timeout=15).read()).public_bytes(serialization.Encoding.PEM) for u in ('http://yr2.i.lencr.org/','http://yr.i.lencr.org/')); open('/app/deploy/certs/cacert_bundle.pem','wb').write(base+b'\n'+extra)" \
     && python manage.py collectstatic --noinput 2>/dev/null || true \
     && groupadd --system --gid 10001 appuser \
     && useradd --system --uid 10001 --gid 10001 --shell /usr/sbin/nologin --no-create-home appuser \
